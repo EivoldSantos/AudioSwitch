@@ -23,16 +23,18 @@ jobs:
       - name: Build static OpenCV
         shell: msys2 {0}
         run: bash scripts/build-opencv.sh
-      - name: Native unit tests (temporal and tracks)
+      - name: Native unit tests (temporal, tracks and mux)
         shell: pwsh
         run: |
           cmake -S core -B build/core-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DAUDIOSWITCH_BUILD_TESTS=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build/core-tests --target audioswitch_temporal_tests audioswitch_tracks_tests
+          cmake --build build/core-tests --target audioswitch_temporal_tests audioswitch_tracks_tests audioswitch_mux_tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./build/core-tests/audioswitch_temporal_tests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./build/core-tests/audioswitch_tracks_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build/core-tests/audioswitch_mux_tests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test native CLI
         shell: pwsh

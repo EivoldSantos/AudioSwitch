@@ -16,6 +16,9 @@ extern "C" {
     fn as_extract_audio(request_json: *const c_char) -> *mut c_char;
     fn as_sync_audio(request_json: *const c_char) -> *mut c_char;
     fn as_extract_subtitles(request_json: *const c_char) -> *mut c_char;
+    fn as_mux(request_json: *const c_char) -> *mut c_char;
+    fn as_publish(request_json: *const c_char) -> *mut c_char;
+    fn as_extract_synced(request_json: *const c_char) -> *mut c_char;
 }
 
 /// Calls a native function that takes UTF-8 text and returns a v1 JSON envelope.
@@ -99,6 +102,21 @@ pub fn sync_audio(request_json: &str) -> Result<serde_json::Value, String> {
 /// Extract subtitle streams and remap text timings (see `as_extract_subtitles`).
 pub fn extract_subtitles(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_extract_subtitles, request_json)
+}
+
+/// Mux reference plus synced audio/subtitles and publish atomically (see `as_mux`).
+pub fn mux(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_mux, request_json)
+}
+
+/// Rename a staging file onto the destination with collision policy (see `as_publish`).
+pub fn publish(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_publish, request_json)
+}
+
+/// Copy the streams appended after the reference tracks (see `as_extract_synced`).
+pub fn extract_synced(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_extract_synced, request_json)
 }
 
 /// Failure in the same v1 envelope that the native core returns.

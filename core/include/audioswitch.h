@@ -73,6 +73,21 @@ char *as_sync_audio(const char *request_json);
    Request: {path, outputDir, anchors?:[{ref,foreign}], remap?}. */
 char *as_extract_subtitles(const char *request_json);
 
+/* Phase 4: mux and publish. All three take UTF-8 JSON and return a schemaVersion 1 envelope. */
+
+/* Copy every stream from the reference, append synced audio/subtitles, write a staging file
+   and publish atomically. Request: {reference, output, audio?:[{path,language}], subtitles?:[{path,language}],
+   codec?: "aac"|"ac3"|"copy", bitrate?: "192k", overwrite?, cleanTrackNames?, verifyReentrancy?}.
+   Result: route, preservation[], inventory{streams,chapters,attachmentCount}. */
+char *as_mux(const char *request_json);
+
+/* Atomic rename of a staging file onto the destination. Request: {staging, destination, overwrite?}. */
+char *as_publish(const char *request_json);
+
+/* Copy the N audio/subtitle streams appended after the reference's own tracks.
+   Request: {output, reference, audioCount?, subtitleCount?}. */
+char *as_extract_synced(const char *request_json);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,71 @@
+#pragma once
+
+// Mux in-process via libavformat, inventario, extracao pos-mux e commit atomico.
+// MKV/MKA/MKS e outros contêineres usam a mesma rota; perda de preservacao e
+// relatada antes de publicar. A secao Matroska fica serializada (mutex).
+
+#include "commit.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <string>
+#include <vector>
+
+namespace audioswitch::mux {
+
+using json = nlohmann::json;
+
+struct AddedTrack {
+    std::string path;
+    std::string language;
+};
+
+struct MuxRequest {
+    std::string reference;
+    std::string output;
+    std::vector<AddedTrack> audio;
+    std::vector<AddedTrack> subtitles;
+    std::string codec = "aac";
+    std::string bitrate = "192k";
+    bool overwrite = false;
+    bool clean_track_names = false;
+    bool verify_reentrancy = false;
+};
+
+struct ExtractSyncedRequest {
+    std::string output_video;
+    std::string reference;
+    int audio_count = 0;
+    int subtitle_count = 0;
+};
+
+struct ExtractedFile {
+    std::string path;
+    std::string language;
+    std::string type;
+    std::string codec;
+    int index = -1;
+};
+
+struct ExtractSyncedResult {
+    bool ok = false;
+    std::string error;
+    std::string error_code;
+    std::vector<ExtractedFile> files;
+};
+
+struct MuxResult {
+    bool ok = false;
+    std::string error;
+    std::string error_code;
+    std::string route = "libavformat";
+    std::string output;
+    std::vector<std::string> preservation;
+    json inventory = json::object();
+};
+
+MuxResult mux(const MuxRequest &request);
+ExtractSyncedResult extract_synced(const ExtractSyncedRequest &request);
+json inspect_media(const std::string &path);
+
+}  // namespace audioswitch::mux

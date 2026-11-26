@@ -63,8 +63,17 @@ json probe(const char *path) {
             {"default", (stream->disposition & AV_DISPOSITION_DEFAULT) != 0},
             {"forced", (stream->disposition & AV_DISPOSITION_FORCED) != 0},
             {"width", codec->width}, {"height", codec->height},
-            {"channels", codec->ch_layout.nb_channels}, {"sampleRate", codec->sample_rate}
+            {"channels", codec->ch_layout.nb_channels}, {"sampleRate", codec->sample_rate},
+            {"filename", metadata(stream->metadata, "filename")},
+            {"mimetype", metadata(stream->metadata, "mimetype")}
         });
+    }
+    json chapters = json::array();
+    for (unsigned i = 0; i < input->nb_chapters; ++i) {
+        const AVChapter *ch = input->chapters[i];
+        chapters.push_back({{"start", ch->start * av_q2d(ch->time_base)},
+                            {"end", ch->end * av_q2d(ch->time_base)},
+                            {"title", metadata(ch->metadata, "title")}});
     }
     json duration = nullptr;
     if (input->duration != AV_NOPTS_VALUE) {
@@ -72,7 +81,8 @@ json probe(const char *path) {
     }
     return {{"schemaVersion", 1}, {"ok", true},
             {"durationSeconds", duration}, {"format", input->iformat->name},
-            {"chapterCount", input->nb_chapters}, {"streams", std::move(streams)}};
+            {"chapterCount", input->nb_chapters}, {"chapters", std::move(chapters)},
+            {"streams", std::move(streams)}};
 }
 
 }  // namespace
