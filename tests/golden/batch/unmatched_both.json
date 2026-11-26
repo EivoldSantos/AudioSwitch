@@ -1,0 +1,34 @@
+{
+  "console": [
+    "Engine:           <REPO>\\tests\\characterization\\stub_engine.py",
+    "Reference Folder: <DIR>\\ref",
+    "Foreign Folder:   <DIR>\\foreign",
+    "Output Folder:    <DIR>\\out",
+    "Mode: Skipping existing files (use --overwrite to force reprocessing).",
+    "Reference videos with SxxExx: 3  (ignored 0 without episode code)",
+    "Foreign videos with SxxExx:   2  (ignored 0 without episode code)",
+    "Matched pairs:                1",
+    "  Unmatched reference episodes: S01E01, S01E03",
+    "  Unmatched foreign episodes:   S01E04",
+    "[1/1] Processing: S01E02",
+    "  -> Executing: <PYTHON> <REPO>\\tests\\characterization\\stub_engine.py <DIR>\\ref\\A.S01E02.mkv <DIR>\\foreign\\B.S01E02.mkv <DIR>\\out\\A.S01E02.mkv --auto_detect",
+    "  -> SUCCESS: Process finished successfully.",
+    "  Unmatched ref episodes: 2",
+    "  Unmatched for episodes: 1",
+    "Batch finished without processing errors."
+  ],
+  "engine_calls": [
+    [
+      "<DIR>\\ref\\A.S01E02.mkv",
+      "<DIR>\\foreign\\B.S01E02.mkv",
+      "<DIR>\\out\\A.S01E02.mkv",
+      "--auto_detect"
+    ]
+  ],
+  "exit_code": 0,
+  "id": "unmatched_both",
+  "output_dir": [
+    "A.S01E02.mkv"
+  ],
+  "why": "Episodios sem par nos dois lados"
+}

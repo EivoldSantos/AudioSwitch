@@ -1,0 +1,39 @@
+{
+  "env": "mkv",
+  "files": {},
+  "group": "errors",
+  "id": "err_unwritable_qc",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 1,
+      "failure_tail": [
+        "Foreign Track: Stream #None (por)",
+        "Audio Threshold: -40.0 dB",
+        "Min Segment Duration: 5.0s",
+        "Scene Threshold: 0.25, Match Threshold: 0.7, Similarity Threshold: 4",
+        "Frame Match: Anchor-and-follow (initial: +/- 6.0% of ref duration, subsequent: +10.0s forward)",
+        "[ERROR] QC output directory validation failed for '<DIR>/blocker/qc': [WinError 3] <OS_MSG>: '<DIR>\\\\blocker\\\\qc'"
+      ],
+      "log": {
+        "anchor_established": [],
+        "audio_duration": [],
+        "cache_event": [],
+        "errors": [
+          "QC output directory validation failed for '<DIR>/blocker/qc': [WinError 3] <OS_MSG>: '<DIR>\\\\blocker\\\\qc'"
+        ],
+        "filtered": [],
+        "final_anchors": [],
+        "mux_route": [],
+        "present": true,
+        "ref_delay": [],
+        "stream_selection": [],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [],
+        "warnings": []
+      }
+    }
+  ],
+  "why": "Diretorio QC sob arquivo existente"
+}

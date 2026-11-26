@@ -1,0 +1,14 @@
+{
+  "console": [
+    "Engine:           <REPO>\\tests\\characterization\\stub_engine.py",
+    "Reference Folder: <DIR>\\ref",
+    "Foreign Folder:   <DIR>\\foreign",
+    "Output Folder:    <DIR>\\out",
+    "Mode: Skipping existing files (use --overwrite to force reprocessing).",
+    "FATAL ERROR: Duplicate episode ids in reference directory."
+  ],
+  "exit_code": 1,
+  "id": "duplicate_ref",
+  "output_dir": [],
+  "why": "Id duplicado na referencia: erro fatal"
+}

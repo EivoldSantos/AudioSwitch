@@ -1,0 +1,43 @@
+{
+  "env": "none",
+  "files": {},
+  "group": "errors",
+  "id": "err_no_ffmpeg",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 1,
+      "failure_tail": [
+        "Caching         : Enabled",
+        "----------------------------------------------------------------------",
+        "[ERROR] 'ffmpeg' command not found in system PATH.",
+        "[ERROR] 'ffprobe' command not found in system PATH.",
+        "[WARN] 'mkvmerge' not found in system PATH (optional; ffmpeg will be used for muxing).",
+        "[ERROR] FATAL: Required 'ffmpeg' and/or 'ffprobe' executable not found in system PATH."
+      ],
+      "log": {
+        "anchor_established": [],
+        "audio_duration": [],
+        "cache_event": [],
+        "errors": [
+          "'ffmpeg' command not found in system PATH.",
+          "'ffprobe' command not found in system PATH.",
+          "FATAL: Required 'ffmpeg' and/or 'ffprobe' executable not found in system PATH."
+        ],
+        "filtered": [],
+        "final_anchors": [],
+        "mux_route": [],
+        "present": true,
+        "ref_delay": [],
+        "stream_selection": [],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [],
+        "warnings": [
+          "'mkvmerge' not found in system PATH (optional; ffmpeg will be used for muxing)."
+        ]
+      }
+    }
+  ],
+  "why": "Sem ffmpeg/ffprobe no PATH"
+}

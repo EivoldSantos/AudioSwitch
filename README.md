@@ -18,6 +18,12 @@ npm exec -- tauri icon icon.svg
 npm run tauri build
 ```
 
+Notas do build local:
+
+- O caminho do repositório não pode ter espaços, nem passar por junction: o Vite mistura o caminho real com o da junction e o build do frontend falha. Clone ou copie o workspace para um caminho curto, como `C:\as-build\repo`.
+- Se o CMake não achar a sua versão do Visual Studio, defina `CMAKE_GENERATOR="NMake Makefiles"` no terminal de desenvolvedor x64 antes do `cargo build`.
+- `pwsh -File scripts/check-static-link.ps1 -Binary <exe>` falha se o executável importar DLLs de mídia ou do runtime do VC. Rode uma vez por binário.
+
 Uso da CLI: `audioswitch-cli probe caminho-do-arquivo`. A saída bem-formada do core inclui `schemaVersion`, `ok` e o resultado ou erro. O processo retorna 0 para sucesso, 1 para falha de leitura e 2 para uso inválido.
 
 O instalador está configurado para incluir a instalação offline do WebView2. O executável portátil do desktop requer o WebView2 disponível no Windows. O build usa ferramentas de desenvolvimento e dependências npm/Cargo. A inspeção de mídia executa localmente, dentro do processo.

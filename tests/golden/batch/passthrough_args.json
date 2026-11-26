@@ -1,0 +1,41 @@
+{
+  "console": [
+    "Engine:           <REPO>\\tests\\characterization\\stub_engine.py",
+    "Reference Folder: <DIR>\\ref",
+    "Foreign Folder:   <DIR>\\foreign",
+    "Output Folder:    <DIR>\\out",
+    "Mode: Skipping existing files (use --overwrite to force reprocessing).",
+    "Pass-through args: --ref_lang eng --foreign_lang jpn --foreign_tracks all --qc_output_dir qc",
+    "Reference videos with SxxExx: 1  (ignored 0 without episode code)",
+    "Foreign videos with SxxExx:   1  (ignored 0 without episode code)",
+    "Matched pairs:                1",
+    "[1/1] Processing: S01E01",
+    "  -> Executing: <PYTHON> <REPO>\\tests\\characterization\\stub_engine.py <DIR>\\ref\\A.S01E01.mkv <DIR>\\foreign\\B.S01E01.mkv <DIR>\\out\\A.S01E01.mkv --auto_detect --ref_lang eng --foreign_lang jpn --foreign_tracks all --qc_output_dir qc",
+    "  -> SUCCESS: Process finished successfully.",
+    "  Unmatched ref episodes: 0",
+    "  Unmatched for episodes: 0",
+    "Batch finished without processing errors."
+  ],
+  "engine_calls": [
+    [
+      "<DIR>\\ref\\A.S01E01.mkv",
+      "<DIR>\\foreign\\B.S01E01.mkv",
+      "<DIR>\\out\\A.S01E01.mkv",
+      "--auto_detect",
+      "--ref_lang",
+      "eng",
+      "--foreign_lang",
+      "jpn",
+      "--foreign_tracks",
+      "all",
+      "--qc_output_dir",
+      "qc"
+    ]
+  ],
+  "exit_code": 0,
+  "id": "passthrough_args",
+  "output_dir": [
+    "A.S01E01.mkv"
+  ],
+  "why": "Argumentos extras repassados e --auto_detect injetado"
+}

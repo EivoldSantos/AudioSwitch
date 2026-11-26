@@ -1,0 +1,208 @@
+{
+  "cache_anchors": {
+    "version": 18,
+    "visual_anchors_details": [
+      [
+        "frame_000001.png",
+        "frame_000002.png",
+        6.0,
+        8.0
+      ],
+      [
+        "frame_000002.png",
+        "frame_000003.png",
+        12.0,
+        14.0
+      ],
+      [
+        "frame_000003.png",
+        "frame_000004.png",
+        18.0,
+        20.0
+      ],
+      [
+        "frame_000004.png",
+        "frame_000005.png",
+        24.0,
+        26.0
+      ],
+      [
+        "frame_000005.png",
+        "frame_000006.png",
+        24.04,
+        26.04
+      ],
+      [
+        "frame_000006.png",
+        "frame_000007.png",
+        30.0,
+        32.0
+      ],
+      [
+        "frame_000007.png",
+        "frame_000008.png",
+        30.04,
+        32.04
+      ],
+      [
+        "frame_000008.png",
+        "frame_000009.png",
+        30.16,
+        32.16
+      ],
+      [
+        "frame_000011.png",
+        "frame_000012.png",
+        30.52,
+        32.52
+      ],
+      [
+        "frame_000016.png",
+        "frame_000017.png",
+        31.08,
+        33.08
+      ],
+      [
+        "frame_000020.png",
+        "frame_000021.png",
+        31.44,
+        33.44
+      ],
+      [
+        "frame_000027.png",
+        "frame_000028.png",
+        32.16,
+        34.16
+      ],
+      [
+        "frame_000028.png",
+        "frame_000029.png",
+        32.28,
+        34.28
+      ],
+      [
+        "frame_000029.png",
+        "frame_000030.png",
+        32.4,
+        34.4
+      ],
+      [
+        "frame_000036.png",
+        "frame_000037.png",
+        33.2,
+        35.2
+      ],
+      [
+        "frame_000040.png",
+        "frame_000041.png",
+        33.64,
+        35.64
+      ],
+      [
+        "frame_000041.png",
+        "frame_000042.png",
+        33.76,
+        35.76
+      ],
+      [
+        "frame_000043.png",
+        "frame_000044.png",
+        33.96,
+        35.96
+      ],
+      [
+        "frame_000048.png",
+        "frame_000049.png",
+        34.48,
+        36.48
+      ],
+      [
+        "frame_000051.png",
+        "frame_000052.png",
+        34.8,
+        36.8
+      ],
+      [
+        "frame_000057.png",
+        "frame_000058.png",
+        35.48,
+        37.48
+      ],
+      [
+        "frame_000060.png",
+        "frame_000061.png",
+        35.84,
+        37.84
+      ],
+      [
+        "frame_000062.png",
+        "frame_000063.png",
+        36.0,
+        38.0
+      ]
+    ]
+  },
+  "env": "mkv",
+  "files": {},
+  "group": "errors",
+  "id": "err_db_threshold_above_signal",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 1,
+      "failure_tail": [
+        "  > Skipped 23 visual anchors falling outside audio content boundaries.",
+        "  -> Using 1 final anchors, defining 0 segments for processing.",
+        "[ERROR] -> Need at least 2 final anchors (start and end) to define segments. Cannot proceed.",
+        "[ERROR] Process aborted due to error: Audio Synchronization Stage Failed.",
+        "Cleaned up temporary audio file: <TMP>",
+        "Attempted temporary directory cleanup."
+      ],
+      "log": {
+        "anchor_established": [
+          [
+            6.0,
+            8.0,
+            2.0,
+            1.0
+          ]
+        ],
+        "audio_duration": [],
+        "cache_event": [
+          "[CACHE] Checkpoint saved to <DIR>\\.avsync_cache\\out_5961d7ae5856e5e5.pkl"
+        ],
+        "errors": [
+          "-> Need at least 2 final anchors (start and end) to define segments. Cannot proceed.",
+          "Process aborted due to error: Audio Synchronization Stage Failed."
+        ],
+        "filtered": [
+          "Removed 38 potentially redundant pairs",
+          "Removed 0 inconsistent pairs"
+        ],
+        "final_anchors": [
+          [
+            1.0,
+            0.0
+          ]
+        ],
+        "mux_route": [],
+        "present": true,
+        "ref_delay": [],
+        "stream_selection": [
+          "Auto-detected Reference Stream Index: 1",
+          "Auto-detected Foreign Stream Index: 1"
+        ],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [
+          23.0
+        ],
+        "warnings": [
+          "No audio found above -10.0 dB threshold in ref_audio_full.wav.",
+          "No audio found above -10.0 dB threshold in foreign_audio_full.wav."
+        ]
+      }
+    }
+  ],
+  "why": "Limiar de dB acima do sinal: sem limites de audio"
+}

@@ -1,0 +1,9 @@
+{
+  "console": [
+    "FATAL ERROR: Foreign directory not found: <DIR>\\foreign"
+  ],
+  "exit_code": 1,
+  "id": "missing_foreign_dir",
+  "output_dir": [],
+  "why": "Diretorio estrangeiro inexistente"
+}

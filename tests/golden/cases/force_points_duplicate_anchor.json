@@ -1,0 +1,314 @@
+{
+  "cache_anchors": {
+    "version": 18,
+    "visual_anchors_details": [
+      [
+        "frame_000001.png",
+        "frame_000002.png",
+        6.0,
+        8.0
+      ],
+      [
+        "frame_000002.png",
+        "frame_000003.png",
+        12.0,
+        14.0
+      ],
+      [
+        "frame_000003.png",
+        "frame_000004.png",
+        18.0,
+        20.0
+      ],
+      [
+        "frame_000004.png",
+        "frame_000005.png",
+        24.0,
+        26.0
+      ],
+      [
+        "frame_000005.png",
+        "frame_000006.png",
+        24.04,
+        26.04
+      ],
+      [
+        "frame_000006.png",
+        "frame_000007.png",
+        30.0,
+        32.0
+      ],
+      [
+        "frame_000007.png",
+        "frame_000008.png",
+        30.04,
+        32.04
+      ],
+      [
+        "frame_000008.png",
+        "frame_000009.png",
+        30.16,
+        32.16
+      ],
+      [
+        "frame_000011.png",
+        "frame_000012.png",
+        30.52,
+        32.52
+      ],
+      [
+        "frame_000016.png",
+        "frame_000017.png",
+        31.08,
+        33.08
+      ],
+      [
+        "frame_000020.png",
+        "frame_000021.png",
+        31.44,
+        33.44
+      ],
+      [
+        "frame_000027.png",
+        "frame_000028.png",
+        32.16,
+        34.16
+      ],
+      [
+        "frame_000028.png",
+        "frame_000029.png",
+        32.28,
+        34.28
+      ],
+      [
+        "frame_000029.png",
+        "frame_000030.png",
+        32.4,
+        34.4
+      ],
+      [
+        "frame_000036.png",
+        "frame_000037.png",
+        33.2,
+        35.2
+      ],
+      [
+        "frame_000040.png",
+        "frame_000041.png",
+        33.64,
+        35.64
+      ],
+      [
+        "frame_000041.png",
+        "frame_000042.png",
+        33.76,
+        35.76
+      ],
+      [
+        "frame_000043.png",
+        "frame_000044.png",
+        33.96,
+        35.96
+      ],
+      [
+        "frame_000048.png",
+        "frame_000049.png",
+        34.48,
+        36.48
+      ],
+      [
+        "frame_000051.png",
+        "frame_000052.png",
+        34.8,
+        36.8
+      ],
+      [
+        "frame_000057.png",
+        "frame_000058.png",
+        35.48,
+        37.48
+      ],
+      [
+        "frame_000060.png",
+        "frame_000061.png",
+        35.84,
+        37.84
+      ],
+      [
+        "frame_000062.png",
+        "frame_000063.png",
+        36.0,
+        38.0
+      ]
+    ]
+  },
+  "env": "mkv",
+  "files": {
+    "segments.csv": {
+      "bytes": 794,
+      "sha256": "6065f01f9777495bac5a871f5013148fe5dc04a336bd6805ee42a5c3441308ae"
+    }
+  },
+  "group": "force",
+  "id": "force_points_duplicate_anchor",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 1,
+      "failure_tail": [
+        "   Segment 1: Best iteration duration (10.999s) already within 5ms of target.",
+        "[WARN]   -> Segment 2: Invalid duration (Ref=0.000s, Base=0.000s, Total=0.000s)",
+        "[ERROR] Failed to process segment 2. Aborting audio synchronization.",
+        "[ERROR] Process aborted due to error: Audio Synchronization Stage Failed.",
+        "Cleaned up temporary audio file: <TMP>",
+        "Attempted temporary directory cleanup."
+      ],
+      "log": {
+        "anchor_established": [
+          [
+            6.0,
+            8.0,
+            2.0,
+            1.0
+          ]
+        ],
+        "audio_duration": [],
+        "cache_event": [
+          "[CACHE] Checkpoint saved to <DIR>\\.avsync_cache\\out_5a3470db0afe8f34.pkl"
+        ],
+        "errors": [
+          "Failed to process segment 2. Aborting audio synchronization.",
+          "Process aborted due to error: Audio Synchronization Stage Failed."
+        ],
+        "filtered": [
+          "Removed 38 potentially redundant pairs",
+          "Removed 0 inconsistent pairs",
+          "Filtered out 18 anchors creating reference segments shorter than 5.0s."
+        ],
+        "final_anchors": [
+          [
+            9.0,
+            8.0
+          ]
+        ],
+        "mux_route": [],
+        "present": true,
+        "ref_delay": [],
+        "stream_selection": [
+          "Auto-detected Reference Stream Index: 1",
+          "Auto-detected Foreign Stream Index: 1"
+        ],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [
+          23.0
+        ],
+        "warnings": [
+          "-> Segment 2: Invalid duration (Ref=0.000s, Base=0.000s, Total=0.000s)"
+        ]
+      },
+      "segments_csv": [
+        [
+          "Segment",
+          "Ref Start Time",
+          "Ref End Time",
+          "Foreign Start Time",
+          "Foreign End Time",
+          "Ref Duration (s)",
+          "Foreign Duration (s)",
+          "Duration Diff (%)",
+          "Initial Speed Factor"
+        ],
+        [
+          "1",
+          "00:00:01:000",
+          "00:00:12:000",
+          "00:00:03:000",
+          "00:00:14:000",
+          "11.000",
+          "11.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "2",
+          "00:00:12:000",
+          "00:00:12:000",
+          "00:00:14:000",
+          "00:00:14:000",
+          "0.000",
+          "0.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "3",
+          "00:00:12:000",
+          "00:00:18:000",
+          "00:00:14:000",
+          "00:00:20:000",
+          "6.000",
+          "6.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "4",
+          "00:00:18:000",
+          "00:00:24:000",
+          "00:00:20:000",
+          "00:00:26:000",
+          "6.000",
+          "6.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "5",
+          "00:00:24:000",
+          "00:00:30:000",
+          "00:00:26:000",
+          "00:00:32:000",
+          "6.000",
+          "6.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "6",
+          "00:00:30:000",
+          "00:00:30:000",
+          "00:00:32:000",
+          "00:00:32:000",
+          "0.000",
+          "0.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "7",
+          "00:00:30:000",
+          "00:00:35:479",
+          "00:00:32:000",
+          "00:00:37:479",
+          "5.480",
+          "5.480",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "8",
+          "00:00:35:479",
+          "00:00:46:999",
+          "00:00:37:479",
+          "00:00:48:999",
+          "11.520",
+          "11.520",
+          "0.00",
+          "1.00000"
+        ]
+      ]
+    }
+  ],
+  "why": "Legado: ponto forcado coincide com ancora detectada, gera segmento de 0 s e aborta"
+}

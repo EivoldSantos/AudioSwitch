@@ -1,0 +1,106 @@
+{
+  "foreign_cut.mkv": {
+    "bytes": 8392180,
+    "chapters": 0,
+    "duration": "42.962000",
+    "sha256": "571d0d689b2596d2b2d1a19aca5ffc85c47286101d955dcfeb81d878080a7fdf",
+    "streams": [
+      [
+        "video",
+        "h264"
+      ],
+      [
+        "audio",
+        "ac3"
+      ],
+      [
+        "subtitle",
+        "subrip"
+      ]
+    ]
+  },
+  "foreign_drift.mkv": {
+    "bytes": 8611471,
+    "chapters": 0,
+    "duration": "49.964000",
+    "sha256": "d1e71a7edd4056d79391db8c561c912302c3345bf133ee25ca35819c8ca3162e",
+    "streams": [
+      [
+        "video",
+        "h264"
+      ],
+      [
+        "audio",
+        "ac3"
+      ],
+      [
+        "subtitle",
+        "subrip"
+      ]
+    ]
+  },
+  "foreign_offset.mkv": {
+    "bytes": 9793934,
+    "chapters": 0,
+    "duration": "49.962000",
+    "sha256": "cc31ed386b0850fa3940316ea8d5d0b10ca71cf36447bb69429ebdfef76dfc9a",
+    "streams": [
+      [
+        "video",
+        "h264"
+      ],
+      [
+        "audio",
+        "ac3"
+      ],
+      [
+        "audio",
+        "ac3"
+      ],
+      [
+        "subtitle",
+        "subrip"
+      ],
+      [
+        "subtitle",
+        "ass"
+      ]
+    ]
+  },
+  "ref.mkv": {
+    "bytes": 8301053,
+    "chapters": 4,
+    "duration": "48.021000",
+    "sha256": "ef5bc555f08a4721ec14a635463f5e22a0993cdc1b19a5fb31157feb11b6ca77",
+    "streams": [
+      [
+        "video",
+        "h264"
+      ],
+      [
+        "audio",
+        "aac"
+      ],
+      [
+        "attachment",
+        "ttf"
+      ]
+    ]
+  },
+  "ref_plain.mkv": {
+    "bytes": 8298927,
+    "chapters": 4,
+    "duration": "48.021000",
+    "sha256": "ea8289a772a1985b7bedff74b95e0e32592f4db3f2e644a200c4e1c331764150",
+    "streams": [
+      [
+        "video",
+        "h264"
+      ],
+      [
+        "audio",
+        "aac"
+      ]
+    ]
+  }
+}

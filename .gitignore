@@ -2,3 +2,7 @@
 /target/
 /apps/desktop/node_modules/
 /apps/desktop/dist/
+/apps/desktop/src-tauri/icons/
+/tests/fixtures/generated/
+/tests/characterization/work/
+__pycache__/

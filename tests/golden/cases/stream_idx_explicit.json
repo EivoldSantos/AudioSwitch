@@ -1,0 +1,385 @@
+{
+  "cache_anchors": {
+    "version": 18,
+    "visual_anchors_details": [
+      [
+        "frame_000001.png",
+        "frame_000002.png",
+        6.0,
+        8.0
+      ],
+      [
+        "frame_000002.png",
+        "frame_000003.png",
+        12.0,
+        14.0
+      ],
+      [
+        "frame_000003.png",
+        "frame_000004.png",
+        18.0,
+        20.0
+      ],
+      [
+        "frame_000004.png",
+        "frame_000005.png",
+        24.0,
+        26.0
+      ],
+      [
+        "frame_000005.png",
+        "frame_000006.png",
+        24.04,
+        26.04
+      ],
+      [
+        "frame_000006.png",
+        "frame_000007.png",
+        30.0,
+        32.0
+      ],
+      [
+        "frame_000007.png",
+        "frame_000008.png",
+        30.04,
+        32.04
+      ],
+      [
+        "frame_000008.png",
+        "frame_000009.png",
+        30.16,
+        32.16
+      ],
+      [
+        "frame_000011.png",
+        "frame_000012.png",
+        30.52,
+        32.52
+      ],
+      [
+        "frame_000016.png",
+        "frame_000017.png",
+        31.08,
+        33.08
+      ],
+      [
+        "frame_000020.png",
+        "frame_000021.png",
+        31.44,
+        33.44
+      ],
+      [
+        "frame_000027.png",
+        "frame_000028.png",
+        32.16,
+        34.16
+      ],
+      [
+        "frame_000028.png",
+        "frame_000029.png",
+        32.28,
+        34.28
+      ],
+      [
+        "frame_000029.png",
+        "frame_000030.png",
+        32.4,
+        34.4
+      ],
+      [
+        "frame_000036.png",
+        "frame_000037.png",
+        33.2,
+        35.2
+      ],
+      [
+        "frame_000040.png",
+        "frame_000041.png",
+        33.64,
+        35.64
+      ],
+      [
+        "frame_000041.png",
+        "frame_000042.png",
+        33.76,
+        35.76
+      ],
+      [
+        "frame_000043.png",
+        "frame_000044.png",
+        33.96,
+        35.96
+      ],
+      [
+        "frame_000048.png",
+        "frame_000049.png",
+        34.48,
+        36.48
+      ],
+      [
+        "frame_000051.png",
+        "frame_000052.png",
+        34.8,
+        36.8
+      ],
+      [
+        "frame_000057.png",
+        "frame_000058.png",
+        35.48,
+        37.48
+      ],
+      [
+        "frame_000060.png",
+        "frame_000061.png",
+        35.84,
+        37.84
+      ],
+      [
+        "frame_000062.png",
+        "frame_000063.png",
+        36.0,
+        38.0
+      ]
+    ]
+  },
+  "env": "mkv",
+  "files": {
+    "segments.csv": {
+      "bytes": 634,
+      "sha256": "6c0ca12cb5a0f1534e955b49a21c53048676026d42a060083a2f04b20a57a48f"
+    }
+  },
+  "group": "tracks",
+  "id": "stream_idx_explicit",
+  "output_inventory": {
+    "chapters": [
+      {
+        "end": 11.999,
+        "start": 0.0,
+        "title": "Capitulo 1"
+      },
+      {
+        "end": 23.999,
+        "start": 12.0,
+        "title": "Capitulo 2"
+      },
+      {
+        "end": 35.999,
+        "start": 24.0,
+        "title": "Capitulo 3"
+      },
+      {
+        "end": 47.999,
+        "start": 36.0,
+        "title": "Capitulo 4"
+      }
+    ],
+    "container": "matroska,webm",
+    "duration": 48.02,
+    "streams": [
+      {
+        "codec": "h264",
+        "default": 0,
+        "forced": 0,
+        "height": 180,
+        "index": 0,
+        "language": null,
+        "title": "Reference Video",
+        "type": "video",
+        "width": 320
+      },
+      {
+        "channels": 2,
+        "codec": "aac",
+        "default": 0,
+        "forced": 0,
+        "index": 1,
+        "language": "eng",
+        "sample_rate": "48000",
+        "title": "Original English",
+        "type": "audio"
+      },
+      {
+        "channels": 2,
+        "codec": "aac",
+        "default": 1,
+        "forced": 0,
+        "index": 2,
+        "language": "spa",
+        "sample_rate": "48000",
+        "title": null,
+        "type": "audio"
+      },
+      {
+        "codec": "subrip",
+        "default": 1,
+        "forced": 0,
+        "index": 3,
+        "language": "por",
+        "title": null,
+        "type": "subtitle"
+      },
+      {
+        "codec": "ass",
+        "default": 1,
+        "forced": 0,
+        "index": 4,
+        "language": "por",
+        "title": null,
+        "type": "subtitle"
+      },
+      {
+        "codec": "ttf",
+        "default": 0,
+        "filename": "attachment.ttf",
+        "forced": 0,
+        "index": 5,
+        "language": null,
+        "mimetype": "application/x-truetype-font",
+        "sha256": "10fc3c51a152e90e5b90319b601d92ccf37290ef53c35ff92507687d8a911a08",
+        "title": null,
+        "type": "attachment"
+      }
+    ]
+  },
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 0,
+      "log": {
+        "anchor_established": [
+          [
+            6.0,
+            8.0,
+            2.0,
+            1.0
+          ]
+        ],
+        "audio_duration": [
+          [
+            45.996,
+            46.0
+          ]
+        ],
+        "cache_event": [
+          "[CACHE] Checkpoint saved to <DIR>\\.avsync_cache\\out_7a818be6cef73b5f.pkl"
+        ],
+        "errors": [],
+        "filtered": [
+          "Removed 38 potentially redundant pairs",
+          "Removed 0 inconsistent pairs",
+          "Filtered out 18 anchors creating reference segments shorter than 5.0s."
+        ],
+        "final_anchors": [
+          [
+            7.0,
+            6.0
+          ]
+        ],
+        "mux_route": [
+          "Using mkvmerge (preserves all original content)"
+        ],
+        "present": true,
+        "ref_delay": [
+          1.0
+        ],
+        "stream_selection": [
+          "Using Forced Reference Stream Index: 1",
+          "Using Forced Foreign Stream Index: 2"
+        ],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [
+          23.0
+        ],
+        "warnings": [
+          "DROPPED 1 subtitle(s) outside segment boundaries:",
+          "Sub #1 [3.00s - 6.00s] Reason: before first segment boundary (3.00s) | \"Cena 1: abertura...\"",
+          "DROPPED 1 subtitle(s) outside segment boundaries:",
+          "Sub #1 [3.00s - 6.00s] Reason: before first segment boundary (3.00s) | \"Default,,0,0,0,,Cena 1: abertura...\"",
+          "[WARN] Total dropped subtitles across all streams: 2"
+        ]
+      },
+      "segments_csv": [
+        [
+          "Segment",
+          "Ref Start Time",
+          "Ref End Time",
+          "Foreign Start Time",
+          "Foreign End Time",
+          "Ref Duration (s)",
+          "Foreign Duration (s)",
+          "Duration Diff (%)",
+          "Initial Speed Factor"
+        ],
+        [
+          "1",
+          "00:00:01:000",
+          "00:00:12:000",
+          "00:00:03:000",
+          "00:00:14:000",
+          "11.000",
+          "11.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "2",
+          "00:00:12:000",
+          "00:00:18:000",
+          "00:00:14:000",
+          "00:00:20:000",
+          "6.000",
+          "6.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "3",
+          "00:00:18:000",
+          "00:00:24:000",
+          "00:00:20:000",
+          "00:00:26:000",
+          "6.000",
+          "6.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "4",
+          "00:00:24:000",
+          "00:00:30:000",
+          "00:00:26:000",
+          "00:00:32:000",
+          "6.000",
+          "6.000",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "5",
+          "00:00:30:000",
+          "00:00:35:479",
+          "00:00:32:000",
+          "00:00:37:479",
+          "5.480",
+          "5.480",
+          "0.00",
+          "1.00000"
+        ],
+        [
+          "6",
+          "00:00:35:479",
+          "00:00:46:999",
+          "00:00:37:479",
+          "00:00:48:999",
+          "11.520",
+          "11.520",
+          "0.00",
+          "1.00000"
+        ]
+      ]
+    }
+  ],
+  "why": "Indices absolutos de ref e estrangeira"
+}

@@ -1,0 +1,21 @@
+{
+  "env": "mkv",
+  "files": {},
+  "group": "errors",
+  "id": "err_delete_without_extract",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 2,
+      "failure_tail": [
+        "                 [--clean_track_names] [--extract_synced_audio]",
+        "                 [--extract_synced_subtitles] [--delete_output_after_extract]",
+        "                 [--use-cache] [--no-cache] [--low-memory] [--max-workers N]",
+        "                 [--verbose] [--show-warnings] [--log-file PATH] [--no-log]",
+        "                 ref_video foreign_video output_video",
+        "AVSync.py: error: --delete_output_after_extract requires --extract_synced_audio and/or --extract_synced_subtitles"
+      ]
+    }
+  ],
+  "why": "delete_output_after_extract sem extracao"
+}

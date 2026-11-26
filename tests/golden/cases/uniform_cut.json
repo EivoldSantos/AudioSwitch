@@ -1,0 +1,206 @@
+{
+  "cache_anchors": {
+    "version": 18,
+    "visual_anchors_details": [
+      [
+        "frame_000001.png",
+        "frame_000002.png",
+        6.0,
+        7.0
+      ],
+      [
+        "frame_000002.png",
+        "frame_000003.png",
+        12.0,
+        13.0
+      ]
+    ]
+  },
+  "env": "mkv",
+  "files": {
+    "segments.csv": {
+      "bytes": 233,
+      "sha256": "711c1bbe0b9af974fd4095c47526b15cc40ca3bb93892e9f92ce9bd9c0a3b4b7"
+    }
+  },
+  "group": "uniform",
+  "id": "uniform_cut",
+  "output_inventory": {
+    "chapters": [
+      {
+        "end": 11.999,
+        "start": 0.0,
+        "title": "Capitulo 1"
+      },
+      {
+        "end": 23.999,
+        "start": 12.0,
+        "title": "Capitulo 2"
+      },
+      {
+        "end": 35.999,
+        "start": 24.0,
+        "title": "Capitulo 3"
+      },
+      {
+        "end": 47.999,
+        "start": 36.0,
+        "title": "Capitulo 4"
+      }
+    ],
+    "container": "matroska,webm",
+    "duration": 48.02,
+    "streams": [
+      {
+        "codec": "h264",
+        "default": 0,
+        "forced": 0,
+        "height": 180,
+        "index": 0,
+        "language": null,
+        "title": "Reference Video",
+        "type": "video",
+        "width": 320
+      },
+      {
+        "channels": 2,
+        "codec": "aac",
+        "default": 0,
+        "forced": 0,
+        "index": 1,
+        "language": "eng",
+        "sample_rate": "48000",
+        "title": "Original English",
+        "type": "audio"
+      },
+      {
+        "channels": 2,
+        "codec": "aac",
+        "default": 1,
+        "forced": 0,
+        "index": 2,
+        "language": "por",
+        "sample_rate": "48000",
+        "title": null,
+        "type": "audio"
+      },
+      {
+        "codec": "subrip",
+        "default": 1,
+        "forced": 0,
+        "index": 3,
+        "language": "por",
+        "title": null,
+        "type": "subtitle"
+      },
+      {
+        "codec": "ttf",
+        "default": 0,
+        "filename": "attachment.ttf",
+        "forced": 0,
+        "index": 4,
+        "language": null,
+        "mimetype": "application/x-truetype-font",
+        "sha256": "10fc3c51a152e90e5b90319b601d92ccf37290ef53c35ff92507687d8a911a08",
+        "title": null,
+        "type": "attachment"
+      }
+    ]
+  },
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 0,
+      "log": {
+        "anchor_established": [
+          [
+            6.0,
+            7.0,
+            1.0,
+            1.0
+          ]
+        ],
+        "audio_duration": [
+          [
+            45.999,
+            46.0
+          ]
+        ],
+        "cache_event": [
+          "[CACHE] Checkpoint saved to <DIR>\\.avsync_cache\\out_fa160f907568ba82.pkl"
+        ],
+        "errors": [],
+        "filtered": [
+          "Removed 0 potentially redundant pairs",
+          "Removed 0 inconsistent pairs",
+          "Filtered out 2 anchors creating reference segments shorter than 5.0s.",
+          "Filtered out 2 anchors creating segments with duration difference > 6.0%."
+        ],
+        "final_anchors": [
+          [
+            2.0,
+            1.0
+          ]
+        ],
+        "mux_route": [
+          "Using mkvmerge (preserves all original content)"
+        ],
+        "present": true,
+        "ref_delay": [
+          1.0
+        ],
+        "stream_selection": [
+          "Auto-detected Reference Stream Index: 1",
+          "Auto-detected Foreign Stream Index: 1"
+        ],
+        "uniform": [
+          "uniform_cut\\out.mkv",
+          "uniform_cut/run.log",
+          "uniform_cut/segments.csv",
+          "uniform_cut\\.avsync_cache\\out_fa160f907568ba82.pkl",
+          "Uniform Sampling Stage (Full Timeline) =====",
+          "Uniform Sampling Complete (<T>) ---",
+          "Uniform Sample Anchor(s) ---",
+          "uniform_cut/segments.csv ---",
+          "uniform_cut/segments.csv",
+          "uniform_cut\\out.mkv",
+          "uniform_cut/segments.csv"
+        ],
+        "version": "18.1",
+        "visual_anchor_count": [
+          2.0
+        ],
+        "warnings": [
+          "DROPPED 1 subtitle(s) outside segment boundaries:",
+          "Sub #1 [2.00s - 5.00s] Reason: before first segment boundary (2.00s) | \"Cena 1: abertura...\"",
+          "[WARN] Total dropped subtitles across all streams: 1"
+        ]
+      },
+      "segments_csv": [
+        [
+          "Segment",
+          "Ref Start Time",
+          "Ref End Time",
+          "Foreign Start Time",
+          "Foreign End Time",
+          "Ref Duration (s)",
+          "Foreign Duration (s)",
+          "Duration Diff (%)",
+          "Initial Speed Factor"
+        ],
+        [
+          "1",
+          "00:00:01:000",
+          "00:00:46:999",
+          "00:00:02:000",
+          "00:00:41:999",
+          "46.000",
+          "40.000",
+          "13.04",
+          "0.86956"
+        ]
+      ]
+    }
+  ],
+  "why": "Amostragem uniforme sobre o video com corte"
+}

@@ -1,0 +1,43 @@
+{
+  "console": [
+    "Engine:           <REPO>\\tests\\characterization\\stub_engine.py",
+    "Reference Folder: <DIR>\\ref",
+    "Foreign Folder:   <DIR>\\foreign",
+    "Output Folder:    <DIR>\\out",
+    "Mode: Skipping existing files (use --overwrite to force reprocessing).",
+    "Reference videos with SxxExx: 2  (ignored 1 without episode code)",
+    "Foreign videos with SxxExx:   3  (ignored 1 without episode code)",
+    "Matched pairs:                2",
+    "  Unmatched foreign episodes:   S01E04",
+    "[1/2] Processing: S01E02",
+    "  -> Executing: <PYTHON> <REPO>\\tests\\characterization\\stub_engine.py <DIR>\\ref\\A.s01e02.mkv <DIR>\\foreign\\B.S01E02.mkv <DIR>\\out\\A.s01e02.mkv --auto_detect",
+    "  -> SUCCESS: Process finished successfully.",
+    "[2/2] Processing: S01E03",
+    "  -> Executing: <PYTHON> <REPO>\\tests\\characterization\\stub_engine.py <DIR>\\ref\\A.S01E03.S01E04.mkv <DIR>\\foreign\\B.S01E03.mkv <DIR>\\out\\A.S01E03.S01E04.mkv --auto_detect",
+    "  -> SUCCESS: Process finished successfully.",
+    "  Unmatched ref episodes: 0",
+    "  Unmatched for episodes: 1",
+    "Batch finished without processing errors."
+  ],
+  "engine_calls": [
+    [
+      "<DIR>\\ref\\A.s01e02.mkv",
+      "<DIR>\\foreign\\B.S01E02.mkv",
+      "<DIR>\\out\\A.s01e02.mkv",
+      "--auto_detect"
+    ],
+    [
+      "<DIR>\\ref\\A.S01E03.S01E04.mkv",
+      "<DIR>\\foreign\\B.S01E03.mkv",
+      "<DIR>\\out\\A.S01E03.S01E04.mkv",
+      "--auto_detect"
+    ]
+  ],
+  "exit_code": 0,
+  "id": "code_formats",
+  "output_dir": [
+    "A.S01E03.S01E04.mkv",
+    "A.s01e02.mkv"
+  ],
+  "why": "S1E1 nao casa; s01e01 casa; so o primeiro codigo conta"
+}

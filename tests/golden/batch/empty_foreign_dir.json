@@ -1,0 +1,14 @@
+{
+  "console": [
+    "Engine:           <REPO>\\tests\\characterization\\stub_engine.py",
+    "Reference Folder: <DIR>\\ref",
+    "Foreign Folder:   <DIR>\\foreign",
+    "Output Folder:    <DIR>\\out",
+    "Mode: Skipping existing files (use --overwrite to force reprocessing).",
+    "No video files found in the foreign directory. Exiting."
+  ],
+  "exit_code": 0,
+  "id": "empty_foreign_dir",
+  "output_dir": [],
+  "why": "Sem videos no estrangeiro: saida 0"
+}

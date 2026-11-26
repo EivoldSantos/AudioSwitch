@@ -1,0 +1,42 @@
+{
+  "console": [
+    "Engine:           <REPO>\\tests\\characterization\\stub_engine.py",
+    "Reference Folder: <DIR>\\ref",
+    "Foreign Folder:   <DIR>\\foreign",
+    "Output Folder:    <DIR>\\out",
+    "Mode: Overwriting existing files.",
+    "Reference videos with SxxExx: 2  (ignored 0 without episode code)",
+    "Foreign videos with SxxExx:   2  (ignored 0 without episode code)",
+    "Matched pairs:                2",
+    "[1/2] Processing: S01E01",
+    "  -> Executing: <PYTHON> <REPO>\\tests\\characterization\\stub_engine.py <DIR>\\ref\\A.S01E01.mkv <DIR>\\foreign\\B.S01E01.mkv <DIR>\\out\\A.S01E01.mkv --auto_detect",
+    "  -> SUCCESS: Process finished successfully.",
+    "[2/2] Processing: S01E02",
+    "  -> Executing: <PYTHON> <REPO>\\tests\\characterization\\stub_engine.py <DIR>\\ref\\A.S01E02.mkv <DIR>\\foreign\\B.S01E02.mkv <DIR>\\out\\A.S01E02.mkv --auto_detect",
+    "  -> SUCCESS: Process finished successfully.",
+    "  Unmatched ref episodes: 0",
+    "  Unmatched for episodes: 0",
+    "Batch finished without processing errors."
+  ],
+  "engine_calls": [
+    [
+      "<DIR>\\ref\\A.S01E01.mkv",
+      "<DIR>\\foreign\\B.S01E01.mkv",
+      "<DIR>\\out\\A.S01E01.mkv",
+      "--auto_detect"
+    ],
+    [
+      "<DIR>\\ref\\A.S01E02.mkv",
+      "<DIR>\\foreign\\B.S01E02.mkv",
+      "<DIR>\\out\\A.S01E02.mkv",
+      "--auto_detect"
+    ]
+  ],
+  "exit_code": 0,
+  "id": "overwrite_existing",
+  "output_dir": [
+    "A.S01E01.mkv",
+    "A.S01E02.mkv"
+  ],
+  "why": "--overwrite reprocessa saida existente"
+}

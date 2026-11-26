@@ -1,0 +1,9 @@
+{
+  "console": [
+    "FATAL ERROR: Reference directory not found: <DIR>\\ref"
+  ],
+  "exit_code": 1,
+  "id": "missing_ref_dir",
+  "output_dir": [],
+  "why": "Diretorio de referencia inexistente"
+}

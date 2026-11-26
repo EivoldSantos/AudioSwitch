@@ -30,4 +30,6 @@ Use AVSync Python com versões fixadas de mídia e bibliotecas como oráculo de 
 
 Grave entrada e versão do oráculo, opções normalizadas, scores, âncoras, segmentos, duração e inventário de streams/chapters/anexos. Use timestamps exatos quando o formato permitir. Para comparação numérica derivada de decodificação, registre tolerâncias por fixture em amostras, frames ou timebase. Calibre a tolerância contra o baseline antes de aceitar resultado novo; nenhuma diferença de decisão deve ser ocultada por tolerância genérica.
 
+O harness da fase 1 está em `tests/characterization` e os snapshots em `tests/golden`. A comparação usa `--check` com tolerância de 1e-3 em floats e normaliza só tempos de execução, endereços, caminhos e mensagens localizadas do sistema. Decisões (âncoras, segmentos, faixas, streams) são comparadas exatamente. `tests/golden/ACHADOS.md` lista o que o legado faz, incluindo os bugs conhecidos.
+
 Desvios aceitos precisam ter motivo e teste. Bugs conhecidos do legado, como frames QC ausentes com cache hit, são tratados como diferenças deliberadas e têm teste próprio. Registre o ambiente usado e não conte testes escritos ou ainda rodando como aprovados.

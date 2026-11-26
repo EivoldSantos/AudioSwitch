@@ -27,6 +27,7 @@ jobs:
           cargo build --locked --release -p audioswitch-core
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/test-probe.ps1 -Cli ./target/release/audioswitch-cli.exe
+          ./scripts/check-static-link.ps1 -Binary ./target/release/audioswitch-cli.exe
       - name: Build desktop
         shell: pwsh
         run: |
@@ -37,6 +38,9 @@ jobs:
           npm exec -- tauri icon icon.svg
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run tauri build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location ../..
+          ./scripts/check-static-link.ps1 -Binary ./target/release/audioswitch.exe
       - uses: actions/upload-artifact@v4
         with:
           name: audioswitch-windows-x64

@@ -1,0 +1,39 @@
+{
+  "env": "mkv",
+  "files": {},
+  "group": "errors",
+  "id": "err_missing_ref",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 1,
+      "failure_tail": [
+        "Caching         : Enabled",
+        "----------------------------------------------------------------------",
+        "Using ffmpeg: <FFMPEG>\\ffmpeg.EXE",
+        "Using ffprobe: <FFMPEG>\\ffprobe.EXE",
+        "Using mkvmerge: <ORACLE>",
+        "[ERROR] Reference video not found: <DIR>/nao_existe.mkv"
+      ],
+      "log": {
+        "anchor_established": [],
+        "audio_duration": [],
+        "cache_event": [],
+        "errors": [
+          "Reference video not found: <DIR>/nao_existe.mkv"
+        ],
+        "filtered": [],
+        "final_anchors": [],
+        "mux_route": [],
+        "present": true,
+        "ref_delay": [],
+        "stream_selection": [],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [],
+        "warnings": []
+      }
+    }
+  ],
+  "why": "Referencia inexistente"
+}

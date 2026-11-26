@@ -1,0 +1,728 @@
+{
+  "inventory": {
+    "AVSync.py": [
+      {
+        "choices": null,
+        "default": null,
+        "dest": "ref_video",
+        "flags": [
+          "ref_video"
+        ],
+        "group": "positional arguments",
+        "help": "Path to the Reference video file (e.g., original language version).",
+        "kind": "store",
+        "metavar": null,
+        "positional": true,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "foreign_video",
+        "flags": [
+          "foreign_video"
+        ],
+        "group": "positional arguments",
+        "help": "Path to the Foreign video file (e.g., translated language version to be synced).",
+        "kind": "store",
+        "metavar": null,
+        "positional": true,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "output_video",
+        "flags": [
+          "output_video"
+        ],
+        "group": "positional arguments",
+        "help": "Path for the final muxed video file including reference video, reference audio, and synced foreign audio.",
+        "kind": "store",
+        "metavar": null,
+        "positional": true,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "output_audio",
+        "flags": [
+          "--output_audio"
+        ],
+        "group": "options",
+        "help": "Optional: Path to save the synchronized audio as WAV file. If not specified, a temporary file will be used and deleted after muxing.",
+        "kind": "store",
+        "metavar": "WAV_PATH",
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "output_csv",
+        "flags": [
+          "--output_csv"
+        ],
+        "group": "options",
+        "help": "Optional: Path to save segment timing information in a CSV file. By default, no CSV is generated.",
+        "kind": "store",
+        "metavar": "CSV_PATH",
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "no_subtitles",
+        "flags": [
+          "--no_subtitles"
+        ],
+        "group": "options",
+        "help": "Skip subtitle synchronization (enabled by default)",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "qc_output_dir",
+        "flags": [
+          "--qc_output_dir"
+        ],
+        "group": "options",
+        "help": "Optional: Directory to save side-by-side QC images. By default, no QC images are generated.",
+        "kind": "store",
+        "metavar": "QC_DIR",
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": 0.25,
+        "dest": "scene_threshold",
+        "flags": [
+          "--scene_threshold"
+        ],
+        "group": "Image Pairing Parameters",
+        "help": "FFmpeg scene change detection threshold (0.0-1.0). Lower values detect more changes. (Default: 0.25)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 0.7,
+        "dest": "match_threshold",
+        "flags": [
+          "--match_threshold"
+        ],
+        "group": "Image Pairing Parameters",
+        "help": "OpenCV template matching score threshold (0.0-1.0) for considering frames a match. (Default: 0.7)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 4,
+        "dest": "similarity_threshold",
+        "flags": [
+          "--similarity_threshold"
+        ],
+        "group": "Image Pairing Parameters",
+        "help": "Perceptual hash (pHash) difference threshold for filtering similar reference frames. Lower values mean stricter filtering. Use -1 to disable. (Default: 4)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "int"
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "force_sync_points",
+        "flags": [
+          "--force_sync_points"
+        ],
+        "group": "Image Pairing Parameters",
+        "help": "Force sync points at specific timestamps where auto-detection fails. Format: 'HH:MM:SS:MS>HH:MM:SS:MS,HH:MM:SS:MS>HH:MM:SS:MS,...' Example: '00:00:10:500>00:00:10:800,00:02:00:300>00:02:01:000' creates sync points at ref 10.5s->foreign 10.8s and ref 120.3s->foreign 121.0s. These bypass scene detection and are guaranteed sync points.",
+        "kind": "store",
+        "metavar": "SYNC_SPEC",
+        "positional": false,
+        "type": "str"
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "force_sync_only",
+        "flags": [
+          "--force_sync_only"
+        ],
+        "group": "Image Pairing Parameters",
+        "help": "Use only --force_sync_points as visual anchors: skip automatic scene pairing and its cache. Uniform sampling still runs if enabled.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "use_precise_sync",
+        "flags": [
+          "--use_precise_sync"
+        ],
+        "group": "Image Pairing Parameters",
+        "help": "Score every foreign scene frame inside the search window and keep the best match, instead of anchor-and-follow. Slower on long videos; can be more accurate when many shots look alike.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "match_keep_aspect",
+        "flags": [
+          "--match_keep_aspect"
+        ],
+        "group": "Image Pairing Parameters",
+        "help": "Resize frames to a fixed height (keeping aspect ratio) for matching, instead of a fixed 640x360. Use when the reference and foreign videos have different aspect ratios (e.g. cropped 4:3 dub vs 16:9 HD).",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": 0.0,
+        "dest": "uniform_sample_interval",
+        "flags": [
+          "--uniform_sample_interval"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Enable uniform sampling: one extra ref frame every SECONDS across the whole content range, matched to the foreign video to add anchors that scene detection missed. Recommended: 60-120s for typical episodes. 0 = disabled (default).",
+        "kind": "store",
+        "metavar": "SECONDS",
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "uniform_ref_aspect_ratio",
+        "flags": [
+          "--uniform_ref_aspect_ratio"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Force aspect ratio for the REFERENCE video's uniform sample frames (e.g., '4:3', '16:9'). Pads with black bars as needed. Use when ref has letterboxing or is a different source than foreign. (Default: none)",
+        "kind": "store",
+        "metavar": "W:H",
+        "positional": false,
+        "type": "str"
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "uniform_foreign_aspect_ratio",
+        "flags": [
+          "--uniform_foreign_aspect_ratio"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Force aspect ratio for the FOREIGN video's uniform sample frames (e.g., '4:3', '16:9'). Pads with black bars as needed. Use when foreign has different encoding/AR than ref. (Default: none)",
+        "kind": "store",
+        "metavar": "W:H",
+        "positional": false,
+        "type": "str"
+      },
+      {
+        "choices": null,
+        "default": 0.7,
+        "dest": "uniform_crop_center",
+        "flags": [
+          "--uniform_crop_center"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Fraction of the frame centre to use for template matching (0.0-1.0). Crops out edges/logos before matching. (Default: 0.7)",
+        "kind": "store",
+        "metavar": "FRACTION",
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 0.7,
+        "dest": "uniform_match_threshold",
+        "flags": [
+          "--uniform_match_threshold"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Template match score threshold for uniform samples (0.0-1.0). Uniform frames often need a slightly lower threshold than scene frames due to smaller crop area. (Default: 0.7)",
+        "kind": "store",
+        "metavar": "SCORE",
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 150.0,
+        "dest": "uniform_min_variance",
+        "flags": [
+          "--uniform_min_variance"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Minimum pixel variance for a sample frame to be considered non-blank. (Default: 150.0)",
+        "kind": "store",
+        "metavar": "VAL",
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 40.0,
+        "dest": "uniform_min_blur",
+        "flags": [
+          "--uniform_min_blur"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Minimum Laplacian variance for blur rejection. Frames below this are too blurry to match reliably. (Default: 40.0)",
+        "kind": "store",
+        "metavar": "VAL",
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 300,
+        "dest": "uniform_min_edges",
+        "flags": [
+          "--uniform_min_edges"
+        ],
+        "group": "Uniform Sampling Parameters (Full-Timeline Anchor Fill)",
+        "help": "Minimum Canny edge pixel count. Frames with fewer edges lack sufficient detail for matching. (Default: 300)",
+        "kind": "store",
+        "metavar": "PIXELS",
+        "positional": false,
+        "type": "int"
+      },
+      {
+        "choices": null,
+        "default": "eng",
+        "dest": "ref_lang",
+        "flags": [
+          "--ref_lang"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Reference audio language code (3-letter ISO 639-2/T) for stream selection. (Default: eng)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": "foreign",
+        "dest": "foreign_lang",
+        "flags": [
+          "--foreign_lang"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Foreign audio language code (3-letter ISO 639-2/T, e.g., hin, jpn, spa). REQUIRED for proper metadata tagging. If not provided or invalid, you will be prompted. (Default: foreign)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": -40.0,
+        "dest": "db_threshold",
+        "flags": [
+          "--db_threshold"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Audio detection threshold (dBFS) to find start/end of content. (Default: -40.0)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 5.0,
+        "dest": "min_segment_duration",
+        "flags": [
+          "--min_segment_duration"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Minimum duration (seconds) for a reference audio segment to be kept during anchor filtering. (Default: 5.0)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 0.0,
+        "dest": "first_segment_adjust",
+        "flags": [
+          "--first_segment_adjust"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Adjustment in milliseconds for the FIRST segment. Positive = add padding at start, Negative = trim from start. Applied BEFORE atempo processing (Default: 0.0ms).",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": 0.0,
+        "dest": "last_segment_adjust",
+        "flags": [
+          "--last_segment_adjust"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Adjustment in milliseconds for the LAST segment. Positive = add padding at end, Negative = trim from end. Applied BEFORE atempo processing (Default: 0.0ms).",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "float"
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "ref_stream_idx",
+        "flags": [
+          "--ref_stream_idx"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Force specific *absolute* audio stream index for reference video (e.g., 1, 2, ...). Overrides --ref_lang.",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "int"
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "foreign_stream_idx",
+        "flags": [
+          "--foreign_stream_idx"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Force specific *absolute* audio stream index for foreign video. Overrides --foreign_lang.",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": "int"
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "foreign_tracks",
+        "flags": [
+          "--foreign_tracks"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Which foreign audio tracks to sync and include in output. Options: 'primary' (just the main track, default behavior), 'all' (sync all audio tracks from foreign video), or comma-separated absolute stream indices (e.g., '1,2,3'). In interactive mode without this flag, you will be prompted to choose.",
+        "kind": "store",
+        "metavar": "TRACKS",
+        "positional": false,
+        "type": "str"
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "auto_detect",
+        "flags": [
+          "--auto_detect"
+        ],
+        "group": "Audio Processing Parameters",
+        "help": "Skip audio stream selection prompts and use auto-detection.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": "aac",
+        "dest": "mux_foreign_codec",
+        "flags": [
+          "--mux_foreign_codec"
+        ],
+        "group": "Muxing Parameters",
+        "help": "Audio codec for the synced foreign track in the muxed output (e.g., 'aac', 'ac3', 'copy'). (Default: aac)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": "192k",
+        "dest": "mux_foreign_bitrate",
+        "flags": [
+          "--mux_foreign_bitrate"
+        ],
+        "group": "Muxing Parameters",
+        "help": "Audio bitrate for the synced foreign track if re-encoding (e.g., '192k', '320k'). (Default: 192k)",
+        "kind": "store",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "clean_track_names",
+        "flags": [
+          "--clean_track_names"
+        ],
+        "group": "Muxing Parameters",
+        "help": "After muxing, clear the title/name tag on every audio and subtitle track so players show 'Track N - Language'. Off by default because it also clears titles on the reference video's original tracks.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "extract_synced_audio",
+        "flags": [
+          "--extract_synced_audio"
+        ],
+        "group": "Post-Mux Extraction",
+        "help": "Also save the synced foreign audio track(s) as separate files next to the output (<name>.<lang>.<ext>).",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "extract_synced_subtitles",
+        "flags": [
+          "--extract_synced_subtitles"
+        ],
+        "group": "Post-Mux Extraction",
+        "help": "Also save the synced subtitle track(s) as separate files next to the output.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "delete_output_after_extract",
+        "flags": [
+          "--delete_output_after_extract"
+        ],
+        "group": "Post-Mux Extraction",
+        "help": "Delete the muxed output video after a successful extraction (keeps only the extracted files). Requires --extract_synced_audio and/or --extract_synced_subtitles.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": true,
+        "dest": "use_cache",
+        "flags": [
+          "--use-cache"
+        ],
+        "group": "Caching Parameters",
+        "help": "Use checkpoint cache for faster iterations (default: enabled)",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": true,
+        "dest": "use_cache",
+        "flags": [
+          "--no-cache"
+        ],
+        "group": "Caching Parameters",
+        "help": "Disable checkpoint caching",
+        "kind": "false",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "low_memory",
+        "flags": [
+          "--low-memory"
+        ],
+        "group": "Memory and Performance",
+        "help": "Smaller frame cache (64 MB instead of 512 MB) and at most 2 FFmpeg/OpenCV threads. For very large sources on machines with little RAM.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": 0,
+        "dest": "max_workers",
+        "flags": [
+          "--max-workers"
+        ],
+        "group": "Memory and Performance",
+        "help": "Cap FFmpeg/OpenCV threads at N (default: 0 = let the tools decide).",
+        "kind": "store",
+        "metavar": "N",
+        "positional": false,
+        "type": "int"
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "verbose",
+        "flags": [
+          "--verbose",
+          "-v"
+        ],
+        "group": "Logging Parameters",
+        "help": "Show detailed output on console (default: minimal with progress bar)",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "show_warnings",
+        "flags": [
+          "--show-warnings"
+        ],
+        "group": "Logging Parameters",
+        "help": "Show warning messages on console (default: suppressed for clean progress)",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "log_file",
+        "flags": [
+          "--log-file"
+        ],
+        "group": "Logging Parameters",
+        "help": "Custom log file path. Default: <output_name>_avsync.log",
+        "kind": "store",
+        "metavar": "PATH",
+        "positional": false,
+        "type": "str"
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "no_log",
+        "flags": [
+          "--no-log"
+        ],
+        "group": "Logging Parameters",
+        "help": "Disable file logging (console only)",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      }
+    ],
+    "AVSync_batch.py": [
+      {
+        "choices": null,
+        "default": null,
+        "dest": "ref_dir",
+        "flags": [
+          "ref_dir"
+        ],
+        "group": "positional arguments",
+        "help": "The input directory containing the reference video files.",
+        "kind": "store",
+        "metavar": null,
+        "positional": true,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "foreign_dir",
+        "flags": [
+          "foreign_dir"
+        ],
+        "group": "positional arguments",
+        "help": "The input directory containing the foreign video files.",
+        "kind": "store",
+        "metavar": null,
+        "positional": true,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "output_dir",
+        "flags": [
+          "output_dir"
+        ],
+        "group": "positional arguments",
+        "help": "The directory where the final muxed video files will be saved.",
+        "kind": "store",
+        "metavar": null,
+        "positional": true,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": null,
+        "dest": "engine",
+        "flags": [
+          "--engine"
+        ],
+        "group": "options",
+        "help": "Path to the engine script. Default: 'AVSync.py' next to this batch script (or in the current folder).",
+        "kind": "store",
+        "metavar": "PATH",
+        "positional": false,
+        "type": null
+      },
+      {
+        "choices": null,
+        "default": false,
+        "dest": "overwrite",
+        "flags": [
+          "--overwrite"
+        ],
+        "group": "options",
+        "help": "Force the script to re-process and overwrite files that already exist in the output directory. Default is to skip them.",
+        "kind": "true",
+        "metavar": null,
+        "positional": false,
+        "type": null
+      }
+    ]
+  },
+  "spec_08_diff": {
+    "in_oracle_not_in_spec": [],
+    "in_spec_not_in_oracle": [],
+    "oracle_flag_count": 46
+  }
+}

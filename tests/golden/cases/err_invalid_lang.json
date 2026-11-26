@@ -1,0 +1,40 @@
+{
+  "env": "mkv",
+  "files": {},
+  "group": "errors",
+  "id": "err_invalid_lang",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 1,
+      "failure_tail": [
+        "----------------------------------------------------------------------",
+        "Using ffmpeg: <FFMPEG>\\ffmpeg.EXE",
+        "Using ffprobe: <FFMPEG>\\ffprobe.EXE",
+        "Using mkvmerge: <ORACLE>",
+        "[ERROR] Track stream #1: invalid language 'None'. Specify valid language codes via --foreign_lang or per-track metadata.",
+        "[ERROR] Cannot proceed without valid language codes for all foreign audio tracks."
+      ],
+      "log": {
+        "anchor_established": [],
+        "audio_duration": [],
+        "cache_event": [],
+        "errors": [
+          "Track stream #1: invalid language 'None'. Specify valid language codes via --foreign_lang or per-track metadata.",
+          "Cannot proceed without valid language codes for all foreign audio tracks."
+        ],
+        "filtered": [],
+        "final_anchors": [],
+        "mux_route": [],
+        "present": true,
+        "ref_delay": [],
+        "stream_selection": [],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [],
+        "warnings": []
+      }
+    }
+  ],
+  "why": "Codigo de idioma estrangeiro invalido com auto_detect"
+}

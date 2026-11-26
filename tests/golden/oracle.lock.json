@@ -1,0 +1,42 @@
+{
+  "avsync": {
+    "AVSync.py": {
+      "sha256": "c811ca670db7a5472547aa461bec2ce41b99d04a51ff17e3ebcbea385ee3c53d"
+    },
+    "AVSync_batch.py": {
+      "sha256": "ed5c2c4e8d468b63dc78a265b6616af8a57ce0fe573b9d19429c6ee03665cd12"
+    },
+    "git_commit": "4ff436994ac38668c7de10e49b3b3adf2d89d384",
+    "git_tracked_changes": "clean"
+  },
+  "ffmpeg": {
+    "ffmpeg.exe": "3ab4a9c404504ebff6662d6a48661db952f88ee7fb7d5949a711cad7a763b2cf",
+    "ffprobe.exe": "ff181a5b52664aae7a9f673c3a718440706b33511e8a3e38064ff4f21f1a7bed",
+    "libsoxr_enabled": true,
+    "sha256": "1a86f2c8b51b4990ae9a0b0f8bd4f345f5c79389d293ac3fda128a58ec507b16",
+    "url": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-full_build.7z",
+    "version_line": "ffmpeg version 9.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+    "why_full": "O AVSync.py exige aresample=resampler=soxr; o build 'essentials' nao tem libsoxr."
+  },
+  "mkvtoolnix": {
+    "mkvmerge.exe": "56d40d211c8433a4306321c6fca8e539b61e70cd808bd272424b0d0d9ea641d8",
+    "mkvpropedit.exe": "ef340db6ec1da495265b84d1fc4eff74fb1dcb3cc8e522de7145506ecabe7406",
+    "sha256": "411e4dc6e199b6cd7ee4f81380ed242e89258909008db4a28c80ac439cf44f8b",
+    "url": "https://mkvtoolnix.download/windows/releases/75.0.0/mkvtoolnix-64-bit-75.0.0.7z",
+    "version_line": "mkvmerge v75.0.0 ('Goliath') 64-bit"
+  },
+  "os": "Windows-11-10.0.26200-SP0",
+  "python": {
+    "implementation": "CPython",
+    "packages": {
+      "ImageHash": "4.3.2",
+      "Pillow": "13.0.0",
+      "numpy": "2.5.5",
+      "opencv-python": "5.1.0.95",
+      "scipy": "1.18.1",
+      "tqdm": "4.70.1"
+    },
+    "version": "3.14.7"
+  },
+  "schema": 1
+}

@@ -1,0 +1,9 @@
+{
+  "console": [
+    "FATAL ERROR: Engine script given with --engine was not found: <DIR>\\nao_existe.py"
+  ],
+  "exit_code": 1,
+  "id": "engine_missing",
+  "output_dir": [],
+  "why": "--engine apontando para arquivo inexistente"
+}

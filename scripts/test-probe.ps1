@@ -39,6 +39,30 @@ try {
     if ($result.ok -or $result.error.code -ne 'open_failed') {
         throw "Unexpected error result: $output"
     }
+    $missingPath = Join-Path $testDir 'ausente.mkv'
+    $output = & $Cli probe $missingPath
+    if ($LASTEXITCODE -ne 1) { throw 'Expected exit 1 for a missing file' }
+    $result = $output | ConvertFrom-Json
+    if ($result.ok -or $result.schemaVersion -ne 1 -or $result.error.code -ne 'file_not_found') {
+        throw "Unexpected missing-file result: $output"
+    }
+
+    $output = & $Cli probe $testDir
+    if ($LASTEXITCODE -ne 1) { throw 'Expected exit 1 for a directory' }
+    $result = $output | ConvertFrom-Json
+    if ($result.ok -or $result.error.code -ne 'not_a_file') {
+        throw "Unexpected directory result: $output"
+    }
+
+    # Windows PowerShell 5.1 turns native stderr into errors under 'Stop'.
+    $ErrorActionPreference = 'Continue'
+    & $Cli 2>&1 | Out-Null
+    $usageStatus = $LASTEXITCODE
+    & $Cli probe 2>&1 | Out-Null
+    $missingPathStatus = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($usageStatus -ne 2) { throw 'Expected exit 2 for missing arguments' }
+    if ($missingPathStatus -ne 2) { throw 'Expected exit 2 for a missing probe path' }
     Write-Output 'Native media probe smoke test passed.'
 } finally {
     [IO.File]::Delete($wavePath)

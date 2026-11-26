@@ -1,0 +1,42 @@
+{
+  "env": "mkv",
+  "files": {},
+  "group": "errors",
+  "id": "err_foreign_tracks_none_valid",
+  "qc_dirs": {},
+  "runs": [
+    {
+      "exit_code": 1,
+      "failure_tail": [
+        "Using ffmpeg: <FFMPEG>\\ffmpeg.EXE",
+        "Using ffprobe: <FFMPEG>\\ffprobe.EXE",
+        "Using mkvmerge: <ORACLE>",
+        "[WARN] Stream index 7 not found as audio stream in foreign video. Skipping.",
+        "[WARN] Stream index 8 not found as audio stream in foreign video. Skipping.",
+        "[ERROR] No valid foreign audio tracks selected via --foreign_tracks."
+      ],
+      "log": {
+        "anchor_established": [],
+        "audio_duration": [],
+        "cache_event": [],
+        "errors": [
+          "No valid foreign audio tracks selected via --foreign_tracks."
+        ],
+        "filtered": [],
+        "final_anchors": [],
+        "mux_route": [],
+        "present": true,
+        "ref_delay": [],
+        "stream_selection": [],
+        "uniform": [],
+        "version": "18.1",
+        "visual_anchor_count": [],
+        "warnings": [
+          "Stream index 7 not found as audio stream in foreign video. Skipping.",
+          "Stream index 8 not found as audio stream in foreign video. Skipping."
+        ]
+      }
+    }
+  ],
+  "why": "foreign_tracks sem indices validos"
+}

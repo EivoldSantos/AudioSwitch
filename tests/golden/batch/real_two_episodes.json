@@ -1,0 +1,125 @@
+{
+  "console": [
+    " AVSync v18.1 - Audio/Video Synchronization Engine",
+    "Reference video : <DIR>\\ref\\Show.S01E01.mkv",
+    "Foreign video   : <DIR>\\foreign\\Dub.S01E01.mkv",
+    "Output video    : <DIR>\\out\\Show.S01E01.mkv",
+    "Log file        : <DIR>\\out\\Show.S01E01_avsync.log",
+    "Caching         : Enabled",
+    "Ref Lang: eng (Will auto-detect)",
+    "Foreign Track: Stream #None (por)",
+    "Audio Threshold: -40.0 dB",
+    "Scene Threshold: 0.25, Match Threshold: 0.7, Similarity Threshold: 4",
+    "Frame Match: Anchor-and-follow (initial: +/- 6.0% of ref duration, subsequent: +10.0s forward)",
+    "> Extracted 62 scene frames from Show.S01E01.mkv",
+    "> Extracted 63 scene frames from Dub.S01E01.mkv",
+    "  -> Mapped 62 reference and 63 foreign timestamps.",
+    "  -> Anchor-and-follow matching complete. Found 61 potential pairs (0 skipped). (<T>).",
+    "  -> Similarity filtering complete. Removed 38 potentially redundant pairs (<T>).",
+    "  -> Temporal filtering complete. Removed 0 inconsistent pairs (<T>).",
+    "[CACHE] Checkpoint saved to <DIR>\\out\\.avsync_cache\\Show.S01E01_2ab653f1626ea6e6.pkl",
+    "  -> Auto-detected Reference Stream Index: 1",
+    "  -> Auto-detected Foreign Stream Index: 1",
+    "  -> Reference Audio Content: 00:00:01:000 -> 00:00:46:999 (Duration: 46.000s)",
+    "  -> Foreign Audio Content:   00:00:03:000 -> 00:00:48:999 (Duration: 46.000s)",
+    "  -> Calculated Reference Delay (Padding): 1.000 seconds",
+    "  -> Filtered out 18 anchors creating reference segments shorter than 5.0s.",
+    "  -> Using 7 final anchors, defining 6 segments for processing.",
+    "  -> Final Concatenated Audio Duration: 45.994s (Expected Reference Content Duration: 46.000s)",
+    "  -> SUCCESS: Final duration matches expected reference duration within 0.006s.",
+    "  -> Successfully added 1000ms start delay padding.",
+    "Determined final absolute reference stream index for muxing: 1",
+    "  -> Deleted temporary audio file: tmp<ID>.wav",
+    "Total time elapsed  : <T>",
+    "Engine:           <AVSYNC_PY>",
+    "Reference Folder: <DIR>\\ref",
+    "Foreign Folder:   <DIR>\\foreign",
+    "Output Folder:    <DIR>\\out",
+    "Mode: Skipping existing files (use --overwrite to force reprocessing).",
+    "Pass-through args: --foreign_lang por --no_subtitles",
+    "Reference videos with SxxExx: 2  (ignored 0 without episode code)",
+    "Foreign videos with SxxExx:   2  (ignored 0 without episode code)",
+    "Matched pairs:                2",
+    "[1/2] Processing: S01E01",
+    "  -> Executing: <PYTHON> <AVSYNC_PY> <DIR>\\ref\\Show.S01E01.mkv <DIR>\\foreign\\Dub.S01E01.mkv <DIR>\\out\\Show.S01E01.mkv --auto_detect --foreign_lang por --no_subtitles",
+    "  -> SUCCESS: Process finished successfully.",
+    "[2/2] Processing: S01E02",
+    "  -> SKIPPING: Output file already exists.",
+    "     (Found: <DIR>\\out\\Show.S01E02.mkv)",
+    "  Unmatched ref episodes: 0",
+    "  Unmatched for episodes: 0",
+    "Batch finished without processing errors."
+  ],
+  "exit_code": 0,
+  "id": "real_two_episodes",
+  "output_dir": [
+    ".avsync_cache",
+    "Show.S01E01.mkv",
+    "Show.S01E01_avsync.log",
+    "Show.S01E02.mkv"
+  ],
+  "output_inventory": {
+    "Show.S01E01.mkv": {
+      "chapters": [
+        {
+          "end": 11.999,
+          "start": 0.0,
+          "title": "Capitulo 1"
+        },
+        {
+          "end": 23.999,
+          "start": 12.0,
+          "title": "Capitulo 2"
+        },
+        {
+          "end": 35.999,
+          "start": 24.0,
+          "title": "Capitulo 3"
+        },
+        {
+          "end": 47.999,
+          "start": 36.0,
+          "title": "Capitulo 4"
+        }
+      ],
+      "container": "matroska,webm",
+      "duration": 48.02,
+      "streams": [
+        {
+          "codec": "h264",
+          "default": 0,
+          "forced": 0,
+          "height": 180,
+          "index": 0,
+          "language": null,
+          "title": "Reference Video",
+          "type": "video",
+          "width": 320
+        },
+        {
+          "channels": 2,
+          "codec": "aac",
+          "default": 0,
+          "forced": 0,
+          "index": 1,
+          "language": "eng",
+          "sample_rate": "48000",
+          "title": "Original English",
+          "type": "audio"
+        },
+        {
+          "channels": 2,
+          "codec": "aac",
+          "default": 1,
+          "forced": 0,
+          "index": 2,
+          "language": "por",
+          "sample_rate": "48000",
+          "title": null,
+          "type": "audio"
+        }
+      ]
+    }
+  },
+  "why": "Dois episodios com o AVSync.py real; um pula por saida existente"
+}
