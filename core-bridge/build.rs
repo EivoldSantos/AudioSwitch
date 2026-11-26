@@ -29,6 +29,7 @@ fn main() {
     let zlib = dependency_prefix("AUDIOSWITCH_ZLIB_PREFIX", "zlib-install", &ffmpeg);
     let ffmpeg_text = plain(&ffmpeg);
     let opencv_text = plain(&opencv);
+    println!("cargo:rerun-if-changed={ffmpeg_text}/lib/avfilter.lib");
     let build = cmake::Config::new("../core")
         .define("AUDIOSWITCH_FFMPEG_PREFIX", &ffmpeg_text)
         .define("AUDIOSWITCH_OPENCV_PREFIX", &opencv_text)
