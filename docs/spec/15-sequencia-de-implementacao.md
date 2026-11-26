@@ -122,4 +122,18 @@ O gate da fase 4 está fechado: preservação (capítulos, anexo, ordem, idiomas
 | Stub | `start_job`, `pause_job`, `resume_job`, `cancel_job`, `retry_job`, `approve_review`, `recalculate_review`, `generate_preview` devolvem `{ok:false, error:{code:"not_implemented"}}` |
 | Fora desta casca | Player com proxy, âncoras reais, SQLite, render e o gate “dois idiomas e fluxos completos” |
 
-A fase 5 e a ligação da UI ao motor (6b) continuam planejadas.
+**Evidência da fase 5 (jobs: ABI, CLI compatível, lote, SQLite e cache):**
+
+| Item | Resultado |
+|---|---|
+| Módulo nativo | `core/src/config.cpp` (JobConfig camelCase), `pairing.cpp` (SxxExx, primeira ocorrência, maiúsculo, duplicata fatal), `cache.cpp` (JSON, SHA-256, ignora pickle), `store.cpp` (SQLite amalgamation 3.51.0), `job.cpp` (probe→faixas→WAV→matching/cache→segmentos→sync→legendas→mux). ABI: `as_job_run`, `as_batch_scan`, `as_batch_run`, `as_store_open`, `as_job_status`. CLI: `sync`, `batch`, `job`, `batch-scan` |
+| Testes unitários | `audioswitch_jobs_tests`: pareamento contra os nomes dos goldens de lote, SHA-256 conhecido, cache hit/miss, SQLite converte `rendering` sem arquivo em `interrupted` e `publishing` com saída em `completed` |
+| Pareamento | `jobs_parity.py` pairing: `pair_basic`, `code_formats`, `unmatched_both`, `files_without_code`, `extension_filter`, duplicatas e diretório ausente |
+| Skip / engine | Saída existente não é reescrita. `--engine` imprime aviso de migração e não inicia Python |
+| Job real | `sync` com `ref_plain` + `foreign_offset` publica Matroska com faixa `por`; a segunda execução reusa o cache JSON |
+| Recuperação | `store-open` após reinício marca job in-flight sem arquivo como `interrupted` e com arquivo publicado como `completed` |
+| Link estático | CLI continua importando só `KERNEL32`, `ntdll`, `bcrypt` e `api-ms-win-core-synch` |
+
+O gate da fase 5 está fechado: Windows local processa lote, reinicia e recupera sem perder saída.
+
+A ligação da UI ao motor (6b) continua planejada.
