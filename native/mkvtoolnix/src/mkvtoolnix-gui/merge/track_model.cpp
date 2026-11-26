@@ -1,0 +1,742 @@
+#include "common/common_pch.h"
+
+#include <QDebug>
+#include <QDir>
+#include <QFileInfo>
+#include <QItemSelectionModel>
+
+#include "common/logger.h"
+#include "mkvtoolnix-gui/main_window/main_window.h"
+#include "mkvtoolnix-gui/merge/enums.h"
+#include "mkvtoolnix-gui/merge/track_model.h"
+#include "mkvtoolnix-gui/util/container.h"
+#include "mkvtoolnix-gui/util/model.h"
+
+namespace mtx::gui::Merge {
+
+namespace {
+
+QIcon
+createSourceIndicatorIcon(Track &track) {
+  if (!Util::Settings::get().m_mergeUseFileAndTrackColors)
+    return {};
+
+  QPixmap pixmap{8, 12};
+  pixmap.fill(Util::Settings::get().nthFileColor(track.m_colorIndex));
+
+  return pixmap;
+}
+
+int
+insertPriorityForTrack(Track const &track) {
+  return track.isVideo()     ? 0
+       : track.isAudio()     ? 1
+       : track.isSubtitles() ? 2
+       :                       3;
+}
+
+} // anonymous namespace
+
+TrackModel::TrackModel(QObject *parent)
+  : QStandardItemModel{parent}
+  , m_tracks{}
+  , m_audioIcon{Util::fixStandardItemIcon(QIcon::fromTheme(u"audio-headphones"_s))}
+  , m_videoIcon{Util::fixStandardItemIcon(QIcon::fromTheme(u"tool-animator"_s))}
+  , m_subtitleIcon{Util::fixStandardItemIcon(QIcon::fromTheme(u"draw-text"_s))}
+  , m_attachmentIcon{Util::fixStandardItemIcon(QIcon::fromTheme(u"mail-attachment"_s))}
+  , m_chaptersIcon{Util::fixStandardItemIcon(QIcon::fromTheme(u"clock"_s))}
+  , m_tagsIcon{Util::fixStandardItemIcon(QIcon::fromTheme(u"mail-tagged"_s))}
+  , m_genericIcon{Util::fixStandardItemIcon(QIcon::fromTheme(u"application-octet-stream"_s))}
+  , m_yesIcon{Util::fixStandardItemIcon(MainWindow::yesIcon())}
+  , m_noIcon{Util::fixStandardItemIcon(MainWindow::noIcon())}
+  , m_ignoreTrackRemovals{}
+  , m_nonAppendedSelected{}
+  , m_appendedSelected{}
+  , m_nonRegularSelected{}
+  , m_appendedMultiParentsSelected{}
+  , m_appendedMultiTypeSelected{}
+  , m_selectedTrackType{}
+  , m_debug{"track_model"}
+{
+  connect(this,              &TrackModel::rowsInserted,       this, &TrackModel::updateTrackLists);
+  connect(this,              &TrackModel::rowsRemoved,        this, &TrackModel::updateTrackLists);
+  connect(this,              &TrackModel::rowsMoved,          this, &TrackModel::updateTrackLists);
+  connect(MainWindow::get(), &MainWindow::preferencesChanged, this, &TrackModel::updateTrackColors);
+}
+
+TrackModel::~TrackModel() {
+}
+
+void
+TrackModel::retranslateUi() {
+  Util::setDisplayableAndSymbolicColumnNames(*this, {
+    { QY("Codec"),                   u"codec"_s            },
+    { QY("Type"),                    u"type"_s             },
+    { QY("Copy item"),               u"muxThis"_s          },
+    { QY("Language"),                u"language"_s         },
+    { QY("Name"),                    u"name"_s             },
+    { QY("ID"),                      u"id"_s               },
+    { QY("Default track"),           u"defaultTrackFlag"_s },
+    { QY("Forced display"),          u"forcedTrackFlag"_s  },
+    { QY("Character set"),           u"characterSet"_s     },
+    { QY("Properties"),              u"properties"_s       },
+    { QY("Source file"),             u"sourceFile"_s       },
+    { QY("Source file's directory"), u"sourceFileDir"_s    },
+    { QY("Program"),                 u"program"_s          },
+    { QY("Delay"),                   u"delay"_s            },
+  });
+
+  horizontalHeaderItem(IDColumn)->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+  for (auto const &track : *m_tracks) {
+    trackUpdated(track);
+
+    for (auto const &appendedTrack : track->m_appendedTracks)
+      trackUpdated(appendedTrack);
+  }
+}
+
+void
+TrackModel::setTracks(QList<Track *> &tracks) {
+  m_ignoreTrackRemovals = true;
+  removeRows(0, rowCount());
+
+  m_tracks = &tracks;
+  auto row = 0u;
+
+  for (auto const &track : *m_tracks) {
+    invisibleRootItem()->appendRow(createRow(track));
+
+    for (auto const &appendedTrack : track->m_appendedTracks)
+      item(row)->appendRow(createRow(appendedTrack));
+
+    ++row;
+  }
+
+  m_ignoreTrackRemovals = false;
+}
+
+QList<QStandardItem *>
+TrackModel::createRow(Track *track) {
+  auto items = QList<QStandardItem *>{};
+  for (int idx = 0, numColumns = columnCount(); idx < numColumns; ++idx)
+    items << new QStandardItem{};
+
+  setItemsFromTrack(items, track);
+
+  return items;
+}
+
+void
+TrackModel::setItemsFromTrack(QList<QStandardItem *> items,
+                              Track *track) {
+  auto fileInfo = QFileInfo{ track->m_file->m_fileName };
+
+  items[CodecColumn]           ->setText(track->isChapters() || track->isGlobalTags() || track->isTags() ? QNY("%1 entry", "%1 entries", track->m_size).arg(track->m_size) : track->m_codec);
+  items[TypeColumn]            ->setText(track->nameForType());
+  items[MuxThisColumn]         ->setText(track->m_muxThis ? QY("Yes") : QY("No"));
+  items[LanguageColumn]        ->setText(track->isAppended() ? QString{} : Q(track->m_language.format()));
+  items[NameColumn]            ->setText(track->isAppended() ? QString{} : track->m_name);
+  items[IDColumn]              ->setText(-1 == track->m_id ? u""_s : QString::number(track->m_id));
+  items[DefaultTrackFlagColumn]->setText(!track->isRegular() ? u""_s : track->m_defaultTrackFlag ? QY("Yes") : QY("No"));
+  items[ForcedTrackFlagColumn] ->setText(!track->isRegular() ? u""_s : track->m_forcedTrackFlag  ? QY("Yes") : QY("No"));
+  items[CharacterSetColumn]    ->setText(!track->m_file->isTextSubtitleContainer() ? QString{} : track->m_characterSet);
+  items[PropertiesColumn]      ->setText(summarizeProperties(*track));
+  items[SourceFileColumn]      ->setText(fileInfo.fileName());
+  items[SourceFileDirColumn]   ->setText(QDir::toNativeSeparators(fileInfo.path()));
+  items[ProgramColumn]         ->setText(programInfoFor(*track));
+  items[DelayColumn]           ->setText(track->m_delay);
+
+  items[CodecColumn]->setCheckable(true);
+  items[CodecColumn]->setCheckState(track->m_muxThis ? Qt::Checked : Qt::Unchecked);
+
+  items[TypeColumn] ->setIcon(  track->isAudio()      ? m_audioIcon
+                              : track->isVideo()      ? m_videoIcon
+                              : track->isSubtitles()  ? m_subtitleIcon
+                              : track->isAttachment() ? m_attachmentIcon
+                              : track->isChapters()   ? m_chaptersIcon
+                              : track->isTags()       ? m_tagsIcon
+                              : track->isGlobalTags() ? m_tagsIcon
+                              :                         m_genericIcon);
+  items[MuxThisColumn]         ->setIcon(track->m_muxThis                                          ? m_yesIcon : m_noIcon);
+  items[DefaultTrackFlagColumn]->setIcon(!track->isRegular() ? QIcon{} : track->m_defaultTrackFlag ? m_yesIcon : m_noIcon);
+  items[ForcedTrackFlagColumn] ->setIcon(!track->isRegular() ? QIcon{} : track->m_forcedTrackFlag  ? m_yesIcon : m_noIcon);
+
+  items[IDColumn]   ->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+  items[DelayColumn]->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+
+  items[0]->setIcon(createSourceIndicatorIcon(*track));
+  items[0]->setData(QVariant::fromValue(reinterpret_cast<qulonglong>(track)), Util::TrackRole);
+
+  Util::setItemForegroundColorDisabled(items, !track->m_muxThis);
+}
+
+Track *
+TrackModel::fromIndex(QModelIndex const &idx)
+  const {
+  if (!idx.isValid())
+    return nullptr;
+  return reinterpret_cast<Track *>(index(idx.row(), 0, idx.parent())
+                                   .data(Util::TrackRole)
+                                   .value<qulonglong>());
+}
+
+QModelIndex
+TrackModel::indexFromTrack(Track *track) {
+  for (auto topRow = 0, numTopRows = rowCount(); topRow < numTopRows; ++topRow) {
+    auto topIdx = index(topRow, 0);
+    if (fromIndex(topIdx) == track)
+      return topIdx;
+
+    auto topItem = itemFromIndex(topIdx);
+    if (!topItem)
+      continue;
+
+    for (auto childRow = 0, numChildRows = topItem->rowCount(); childRow < numChildRows; ++childRow) {
+      auto childIdx = index(childRow, 0, topIdx);
+      if (fromIndex(childIdx) == track)
+        return childIdx;
+    }
+  }
+
+  return {};
+}
+
+QStandardItem *
+TrackModel::itemFromTrack(Track *track) {
+  return itemFromIndex(indexFromTrack(track));
+}
+
+void
+TrackModel::trackUpdated(Track *track) {
+  Q_ASSERT(m_tracks);
+
+  auto idx = indexFromTrack(track);
+  if (!idx.isValid())
+    return;
+
+  auto items = QList<QStandardItem *>{};
+  for (auto column = 0, numColumns = columnCount(); column < numColumns; ++column)
+    items << itemFromIndex(idx.sibling(idx.row(), column));
+
+  setItemsFromTrack(items, track);
+}
+
+void
+TrackModel::addTracks(QList<TrackPtr> const &tracks) {
+  for (auto &track : tracks)
+    invisibleRootItem()->appendRow(createRow(track.get()));
+}
+
+void
+TrackModel::appendTracks(SourceFile *fileToAppendTo,
+                         QList<TrackPtr> const &tracks) {
+  auto rawPtrTracks = QList<Track *>{};
+  for (auto const &track : tracks)
+    rawPtrTracks << track.get();
+
+  appendTracks(fileToAppendTo, rawPtrTracks);
+}
+
+void
+TrackModel::appendTracks(SourceFile *fileToAppendTo,
+                         QList<Track *> const &tracks) {
+  if (tracks.isEmpty())
+    return;
+
+  auto lastTrack = std::accumulate(m_tracks->begin(), m_tracks->end(), static_cast<Track *>(nullptr), [](Track *accu, Track *t) { return t->isRegular() ? t : accu; });
+  Q_ASSERT(!!lastTrack);
+
+  auto trackOffsets = QHash<TrackType, int>{};
+
+  for (auto &newTrack : tracks) {
+    // Things like tags, chapters and attachments aren't appended to a
+    // specific track. Instead they're appended to the top list.
+    if (!newTrack->isRegular()) {
+      invisibleRootItem()->appendRow(createRow(newTrack));
+      continue;
+    }
+
+    newTrack->m_appendedTo = fileToAppendTo->findNthOrLastTrackOfType(newTrack->m_type, trackOffsets[newTrack->m_type]++);
+    if (!newTrack->m_appendedTo) {
+      newTrack->m_appendedTo = lastTrack;
+      newTrack->m_muxThis    = false;
+
+    } else
+      newTrack->m_muxThis    = newTrack->m_appendedTo->m_muxThis;
+
+    auto row = m_tracks->indexOf(newTrack->m_appendedTo);
+    Q_ASSERT(row != -1);
+    item(row)->appendRow(createRow(newTrack));
+  }
+}
+
+bool
+TrackModel::addTrackSortedByType(TrackPtr const &track) {
+  auto newTrackPrio = insertPriorityForTrack(*track);
+
+  for (int idx = 0, numTracks = m_tracks->size(); idx < numTracks; ++idx) {
+    auto existingTrackPrio = insertPriorityForTrack(*m_tracks->at(idx));
+
+    if (existingTrackPrio <= newTrackPrio)
+      continue;
+
+    invisibleRootItem()->insertRow(idx, createRow(track.get()));
+
+    return true;
+  }
+
+  return false;
+}
+
+void
+TrackModel::addTrackAtAppropriatePlace(TrackPtr const &track,
+                                       bool sortByType) {
+  if (!sortByType || !addTrackSortedByType(track))
+    addTracks({ track });
+}
+
+void
+TrackModel::removeTrack(Track *trackToBeRemoved) {
+  if (trackToBeRemoved->m_appendedTo) {
+    auto row            = trackToBeRemoved->m_appendedTo->m_appendedTracks.indexOf(trackToBeRemoved);
+    auto parentTrackRow = m_tracks->indexOf(trackToBeRemoved->m_appendedTo);
+
+    Q_ASSERT((-1 != row) && (-1 != parentTrackRow));
+
+    item(parentTrackRow)->removeRow(row);
+
+    return;
+  }
+
+  auto row = m_tracks->indexOf(trackToBeRemoved);
+  Q_ASSERT(-1 != row);
+
+  invisibleRootItem()->removeRow(row);
+}
+
+void
+TrackModel::removeTracks(QSet<Track *> const &tracks) {
+  auto tracksToRemoveLast = QList<Track *>{};
+  for (auto const &trackToBeRemoved : tracks)
+    if (trackToBeRemoved->m_appendedTo)
+      removeTrack(trackToBeRemoved);
+    else
+      tracksToRemoveLast << trackToBeRemoved;
+
+  for (auto const &trackToBeRemoved : tracksToRemoveLast)
+    if (!trackToBeRemoved->m_appendedTo)
+      removeTrack(trackToBeRemoved);
+}
+
+void
+TrackModel::dumpTracks(QString const &label)
+  const {
+  auto dumpIt = [](std::string const &prefix, Track const *track) {
+    log_it(fmt::format("{0}{1} : {2} : {3} : {4} : {5} : {6}:\n",
+                       prefix,
+                       track->isChapters() || track->isGlobalTags() || track->isTags() ? QNY("%1 entry", "%1 entries", track->m_size).arg(track->m_size) : track->m_codec,
+                       track->nameForType(),
+                       track->m_muxThis ? QY("Yes") : QY("No"),
+                       track->m_language,
+                       track->m_name,
+                       QFileInfo{ track->m_file->m_fileName }.fileName()));
+  };
+
+  log_it(fmt::format("Dumping tracks {0}\n", label));
+
+  for (auto const &track : *m_tracks) {
+    dumpIt("  ", track);
+    for (auto const &appendedTrack : track->m_appendedTracks)
+      dumpIt("    ", appendedTrack);
+  }
+}
+
+bool
+TrackModel::canDropMimeData(QMimeData const *data,
+                            Qt::DropAction action,
+                            int,
+                            int,
+                            QModelIndex const &parent)
+  const {
+  if (!data || (Qt::MoveAction != action))
+    return false;
+
+  // Reordering and therefore dragging non-regular tracks (chapters,
+  // tags etc.) is not possible. Neither is dropping on them.
+  if (m_nonRegularSelected)
+    return false;
+
+  // If both appended and non-appended tracks have been selected then
+  // those cannot be dragged & dropped at the same time.
+  if (m_nonAppendedSelected && m_appendedSelected)
+    return false;
+
+  // If multiple appended tracks have been selected that are appended
+  // to different parents then those cannot be dragged & dropped at
+  // the moment, as cannot multiple tracks of different types.
+  if (m_appendedMultiParentsSelected || m_appendedMultiTypeSelected)
+    return false;
+
+  // No dropping inside appended tracks.
+  if (parent.isValid() && parent.parent().isValid())
+    return false;
+
+  auto indexTrack = fromIndex(parent);
+  // Appended tracks can only be dropped onto tracks of the same kind.
+  if (m_appendedSelected && indexTrack && (m_selectedTrackType != indexTrack->m_type))
+    return false;
+
+  // Appended tracks can only be dropped onto non-appended tracks
+  // (meaning on model indexes that are valid) – but only on top level
+  // items (meaning the parent index is invalid).
+  if (m_appendedSelected && !parent.isValid())
+    return false;
+
+  // Non-appended tracks can only be dropped onto the root note (whose
+  // index isn't valid).
+  if (m_nonAppendedSelected && parent.isValid())
+    return false;
+
+  return true;
+}
+
+bool
+TrackModel::dropMimeData(QMimeData const *data,
+                         Qt::DropAction action,
+                         int row,
+                         int column,
+                         QModelIndex const &parent) {
+  if (!canDropMimeData(data, action, row, column, parent))
+    return false;
+
+  auto isInside = (-1 == row) && (-1 == column);
+  auto result   = QStandardItemModel::dropMimeData(data, action, isInside ? -1 : row, isInside ? -1 : 0, parent.isValid() ? parent.sibling(parent.row(), 0) : parent);
+
+  Util::requestAllItems(*this);
+
+  return result;
+}
+
+Qt::DropActions
+TrackModel::supportedDropActions()
+  const {
+  return Qt::MoveAction;
+}
+
+Qt::ItemFlags
+TrackModel::flags(QModelIndex const &index)
+  const {
+  auto actualFlags = QStandardItemModel::flags(index) & ~Qt::ItemIsDropEnabled & ~Qt::ItemIsDragEnabled;
+
+  // Reordering and therefore dragging non-regular tracks (chapters,
+  // tags etc.) is not possible. Neither is dropping on them.
+  if (m_nonRegularSelected)
+    return actualFlags;
+
+  // If both appended and non-appended tracks have been selected then
+  // those cannot be dragged & dropped at the same time.
+  if (m_nonAppendedSelected && m_appendedSelected)
+    return actualFlags;
+
+  // If multiple appended tracks have been selected that are appended
+  // to different parents then those cannot be dragged & dropped at
+  // the moment, as cannot multiple tracks of different types.
+  if (m_appendedMultiParentsSelected || m_appendedMultiTypeSelected)
+    return actualFlags;
+
+  // Everyting else can be at least dragged.
+  actualFlags |= Qt::ItemIsDragEnabled;
+
+  auto indexTrack = fromIndex(index);
+
+  // Appended tracks can only be dropped onto tracks of the same kind.
+  if (m_appendedSelected && indexTrack && (m_selectedTrackType != indexTrack->m_type))
+    return actualFlags;
+
+  // Appended tracks can only be dropped onto non-appended tracks
+  // (meaning on model indexes that are valid) – but only on top level
+  // items (meaning the parent index is invalid).
+  if (m_appendedSelected && index.isValid() && !index.parent().isValid())
+    actualFlags |= Qt::ItemIsDropEnabled;
+
+  // Non-appended tracks can only be dropped onto the root note (whose
+  // index isn't valid).
+  else if (m_nonAppendedSelected && !index.isValid())
+    actualFlags |= Qt::ItemIsDropEnabled;
+
+  return actualFlags;
+}
+
+void
+TrackModel::updateSelectionStatus() {
+  m_nonAppendedSelected          = false;
+  m_appendedSelected             = false;
+  m_nonRegularSelected           = false;
+  m_appendedMultiParentsSelected = false;
+  m_appendedMultiTypeSelected    = false;
+  m_selectedTrackType            = static_cast<TrackType>(static_cast<int>(TrackType::Max) + 1);
+
+  auto appendedParent            = static_cast<Track *>(nullptr);
+  auto selectionModel            = qobject_cast<QItemSelectionModel *>(QObject::sender());
+  Q_ASSERT(selectionModel);
+
+  Util::withSelectedIndexes(selectionModel, [this,&appendedParent](QModelIndex const &selectedIndex) {
+    auto track = fromIndex(selectedIndex);
+    if (!track)
+      return;
+
+    if (!track->isRegular())
+      m_nonRegularSelected = true;
+
+    else if (!track->isAppended())
+      m_nonAppendedSelected = true;
+
+    else {
+      if (appendedParent && (appendedParent != track->m_appendedTo))
+        m_appendedMultiParentsSelected = true;
+
+      if (   (static_cast<int>(m_selectedTrackType) != (static_cast<int>(TrackType::Max) + 1))
+          && (m_selectedTrackType                   != track->m_type))
+        m_appendedMultiTypeSelected = true;
+
+      appendedParent      = track->m_appendedTo;
+      m_selectedTrackType = track->m_type;
+      m_appendedSelected  = true;
+    }
+  });
+}
+
+void
+TrackModel::updateTrackLists() {
+  if (m_ignoreTrackRemovals || hasUnsetTrackRole())
+    return;
+
+  for (auto const &track : *m_tracks)
+    track->m_appendedTracks.clear();
+
+  m_tracks->clear();
+
+  for (auto row = 0, numRows = rowCount(); row < numRows; ++row) {
+    auto idx   = index(row, 0, QModelIndex{});
+    auto track = fromIndex(idx);
+
+    Q_ASSERT(track);
+
+    *m_tracks << track;
+
+    for (auto appendedRow = 0, numAppendedRows = rowCount(idx); appendedRow < numAppendedRows; ++appendedRow) {
+      auto appendedTrack = fromIndex(index(appendedRow, 0, idx));
+      Q_ASSERT(appendedTrack);
+
+      appendedTrack->m_appendedTo = track;
+      track->m_appendedTracks << appendedTrack;
+    }
+  }
+
+  if (m_debug) {
+    log_it(fmt::format("### AFTER drag & drop ###\n"));
+    MuxConfig::debugDumpSpecificTrackList(*m_tracks);
+  }
+}
+
+bool
+TrackModel::hasUnsetTrackRole(QModelIndex const &idx) {
+  if (idx.isValid() && !fromIndex(idx))
+    return true;
+
+  for (auto row = 0, numRows = rowCount(idx); row < numRows; ++row)
+    if (hasUnsetTrackRole(index(row, 0, idx)))
+      return true;
+
+  return false;
+}
+
+void
+TrackModel::reDistributeAppendedTracksForFileRemoval(QSet<SourceFile *> const &filesToRemove) {
+  auto tracksToRedistribute = QList<Track *>{};
+
+  for (auto const &track : *m_tracks) {
+    for (auto const &appendedTrack : track->m_appendedTracks) {
+      if (filesToRemove.contains(appendedTrack->m_file))
+        continue;
+
+      if (filesToRemove.contains(appendedTrack->m_appendedTo->m_file))
+        tracksToRedistribute << appendedTrack;
+    }
+  }
+
+  if (tracksToRedistribute.isEmpty())
+    return;
+
+  removeTracks(Util::qListToSet(tracksToRedistribute));
+
+  Q_ASSERT(!m_tracks->isEmpty());
+
+  appendTracks(m_tracks->at(0)->m_file, tracksToRedistribute);
+}
+
+void
+TrackModel::sortTracks(QList<Track *> &tracks,
+                       bool reverse) {
+  auto rows = QHash<Track *, int>{};
+
+  for (auto const &track : tracks)
+    rows[track] = indexFromTrack(track).row();
+
+  std::sort(tracks.begin(), tracks.end(), [&rows](Track *a, Track *b) -> bool {
+    auto rowA = rows[a];
+    auto rowB = rows[b];
+
+    if (!a->m_appendedTo && !b->m_appendedTo)
+      return rowA < rowB;
+
+    if (!a->m_appendedTo &&  b->m_appendedTo)
+      return true;
+
+    if ( a->m_appendedTo && !b->m_appendedTo)
+      return false;
+
+    auto parentA = rows[a->m_appendedTo];
+    auto parentB = rows[b->m_appendedTo];
+
+    return (parentA < parentB)
+        || ((parentA == parentB) && (rowA < rowB));
+  });
+
+  if (reverse) {
+    std::reverse(tracks.begin(), tracks.end());
+    std::stable_partition(tracks.begin(), tracks.end(), [](Track *track) { return track->isRegular() && !track->isAppended(); });
+  }
+}
+
+void
+TrackModel::moveTracksUpOrDown(QList<Track *> tracks,
+                               bool up) {
+  sortTracks(tracks, !up);
+
+  // qDebug() << "move up?" << up << "tracks" << tracks;
+
+  auto couldNotBeMoved = QHash<Track *, bool>{};
+  auto isSelected      = QHash<Track *, bool>{};
+  auto const direction = up ? -1 : +1;
+  auto const topRows   = rowCount();
+
+  for (auto const &track : tracks) {
+    isSelected[track] = true;
+
+    if (!track->isRegular())
+      continue;
+
+    if (track->isAppended() && isSelected[track->m_appendedTo])
+      continue;
+
+    auto idx = indexFromTrack(track);
+    Q_ASSERT(idx.isValid());
+
+    auto targetRow = idx.row() + direction;
+    if (couldNotBeMoved[fromIndex(idx.sibling(targetRow, 0))]) {
+      couldNotBeMoved[track] = true;
+      continue;
+    }
+
+    if (!track->isAppended()) {
+      if (!((0 <= targetRow) && (targetRow < topRows))) {
+        couldNotBeMoved[track] = true;
+        continue;
+      }
+
+      // qDebug() << "top level: would like to move" << idx.row() << "to" << targetRow;
+
+      insertRow(targetRow, takeRow(idx.row()));
+
+      continue;
+    }
+
+    auto parentItem         = itemFromIndex(idx.parent());
+    auto const appendedRows = parentItem->rowCount();
+
+    if ((0 <= targetRow) && (targetRow < appendedRows)) {
+      // qDebug() << "appended level normal: would like to move" << idx.row() << "to" << targetRow;
+
+      parentItem->insertRow(targetRow, parentItem->takeRow(idx.row()));
+      continue;
+    }
+
+    auto parentIdx = indexFromTrack(track->m_appendedTo);
+    Q_ASSERT(parentIdx.isValid());
+
+    for (auto row = parentIdx.row() + direction; (0 <= row) && (row < topRows); row += direction) {
+      auto otherParent = fromIndex(index(row, 0));
+      Q_ASSERT(!!otherParent);
+
+      if (otherParent->m_type != track->m_type)
+        continue;
+
+      auto otherParentItem = itemFromIndex(index(row, 0));
+      auto rowItems        = parentItem->takeRow(idx.row());
+      targetRow            = up ? otherParentItem->rowCount() : 0;
+
+      // qDebug() << "appended level cross: would like to move" << idx.row() << "from" << track->m_appendedTo << "to" << otherParent << "as" << targetRow;
+
+      otherParentItem->insertRow(targetRow, rowItems);
+      track->m_appendedTo = otherParent;
+
+      break;
+    }
+  }
+
+  updateTrackLists();
+}
+
+QString
+TrackModel::summarizeProperties(Track const &track) {
+  auto properties = QStringList{};
+
+  if (track.isAudio()) {
+    if (track.isPropertySet("audio_sampling_frequency"))
+      properties << QY("%1 Hz").arg(track.m_properties.value("audio_sampling_frequency").toUInt());
+
+    if (track.isPropertySet("audio_channels")) {
+      auto channels = track.m_properties.value("audio_channels").toUInt();
+      properties << QNY("%1 channel", "%1 channels", channels).arg(channels);
+    }
+
+    if (track.isPropertySet("audio_bits_per_sample")) {
+      auto bitsPerSample = track.m_properties.value("audio_bits_per_sample").toUInt();
+      properties << QNY("%1 bit per sample", "%1 bits per sample", bitsPerSample).arg(bitsPerSample);
+    }
+
+  } else if (track.isVideo()) {
+    if (track.isPropertySet("pixel_dimensions"))
+      properties << QY("%1 pixels").arg(track.m_properties.value("pixel_dimensions").toString());
+  }
+
+  return properties.join(u", "_s);
+}
+
+QString
+TrackModel::programInfoFor(Track const &track) {
+  if (!track.m_properties.contains(u"program_number"_s))
+    return {};
+
+  auto programNumber = track.m_properties[u"program_number"_s].toUInt();
+
+  if (track.m_file->m_programMap.contains(programNumber))
+    return track.m_file->m_programMap[programNumber].m_serviceName;
+
+  return QString::number(programNumber);
+}
+
+void
+TrackModel::updateTrackColors() {
+  Util::walkTree(*this, {}, [this](auto const &idx) {
+    auto item  = itemFromIndex(idx);
+    auto track = fromIndex(idx);
+
+    if (item && track)
+      item->setIcon(createSourceIndicatorIcon(*track));
+  });
+}
+
+}

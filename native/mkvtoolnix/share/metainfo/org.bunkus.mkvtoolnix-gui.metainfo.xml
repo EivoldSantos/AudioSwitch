@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?><!-- Copyright 2021 Moritz Bunkus -->
+<component type="desktop">
+  <id>org.bunkus.mkvtoolnix-gui</id>
+  <launchable type="desktop-id">org.bunkus.mkvtoolnix-gui.desktop</launchable>
+  <name>MKVToolNix</name>
+  <name xml:lang="de">MKVToolNix</name>
+  <name xml:lang="bg">MKVToolNix</name>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0</project_license>
+  <developer id="org.bunkus">
+    <name>Moritz Bunkus</name>
+  </developer>
+  <summary>Matroska files creator and tools</summary>
+  <summary xml:lang="de">Werkzeuge zum Erzeugen und Bearbeiten von Matroska-Dateien</summary>
+  <summary xml:lang="bg">Инструменти за създаване и редактиране на Matroska файлове</summary>
+  <description>
+    <p>
+      MKVToolNix is a set of tools to create, alter and inspect Matroska files
+      under Linux, other Unices and Windows.
+    </p>
+
+    <p xml:lang="de">
+      MKVToolNix ist eine Sammlung von Werkzeugen für Linux, andere Unixe und Windows, mit denen Matroska-Dateien erzeugt, verändert und
+      begutachtet werden können.
+    </p>
+
+    <p xml:lang="bg">
+      MKVToolNix е набор от инструменти за Linux, други Unix-базирани системи и Windows,
+      позволяващи създаване, променяне и изследване на Matroska файлове.
+    </p>
+  </description>
+  <categories>
+   <category>AudioVideo</category>
+   <category>AudioVideoEditing</category>
+  </categories>
+  <url type="bugtracker">https://codeberg.org/mbunkus/mkvtoolnix/issues</url>
+  <url type="contact">https://mkvtoolnix.download/community.html</url>
+  <url type="faq">https://codeberg.org/mbunkus/mkvtoolnix/wiki/FAQ</url>
+  <url type="help">https://mkvtoolnix.download/community.html</url>
+  <url type="homepage">https://mkvtoolnix.download</url>
+  <url type="translate">https://explore.transifex.com/moritz-bunkus/mkvtoolnix/</url>
+  <url type="vcs-browser">https://codeberg.org/mbunkus/mkvtoolnix</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>The MKVToolNix main windows.</caption>
+      <image>https://mkvtoolnix.download/images/mkvtoolnix-gui-official-screenshot.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+   <binary>mkvmerge</binary>
+   <binary>mkvinfo</binary>
+   <binary>mkvextract</binary>
+   <binary>mkvpropedit</binary>
+   <binary>mkvtoolnix-gui</binary>
+   <mediatype>application/x-mkvtoolnix-gui-settings</mediatype>
+   <mediatype>video/x-matroska-3d</mediatype>
+   <mediatype>video/x-matroska</mediatype>
+   <mediatype>audio/x-matroska</mediatype>
+   <mediatype>video/webm</mediatype>
+   <mediatype>audio/webm</mediatype>
+  </provides>
+  <update_contact>mo_AT_bunkus.online</update_contact>
+  <translation type="gettext">mkvtoolnix</translation>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="104.0" date="2026-11-22"></release>
+    <release version="103.0" date="2026-10-18"></release>
+    <release version="102.0" date="2026-09-14"></release>
+    <release version="101.0" date="2026-08-24"></release>
+    <release version="100.0" date="2026-07-05"></release>
+    <release version="99.0" date="2026-05-24"></release>
+    <release version="98.0" date="2026-04-05"></release>
+    <release version="97.0" date="2026-01-02"></release>
+    <release version="96.0" date="2025-11-08"></release>
+    <release version="95.0" date="2025-09-14"></release>
+    <release version="94.0" date="2025-07-27"></release>
+    <release version="93.0" date="2025-06-14"></release>
+    <release version="92.0" date="2025-04-26"></release>
+    <release version="91.0" date="2025-03-16"></release>
+    <release version="90.0" date="2025-02-08"></release>
+    <release version="89.0" date="2024-12-27"></release>
+    <release version="88.0" date="2024-10-19"></release>
+    <release version="87.0" date="2024-09-07"></release>
+    <release version="86.0" date="2024-07-13"></release>
+    <release version="85.0" date="2024-06-02"></release>
+    <release version="84.0" date="2024-04-28"></release>
+    <release version="83.0" date="2024-03-10"></release>
+    <release version="82.0" date="2024-01-02"></release>
+    <release version="81.0" date="2023-12-02"></release>
+    <release version="80.0" date="2023-10-29"></release>
+    <release version="79.0" date="2023-08-20"></release>
+    <release version="78.0" date="2023-07-02"></release>
+    <release version="77.0" date="2023-06-04"></release>
+    <release version="76.0" date="2023-04-30"></release>
+    <release version="75.0.0" date="2023-03-26"></release>
+    <release version="74.0.0" date="2023-02-12"></release>
+    <release version="73.0.0" date="2023-01-02"></release>
+    <release version="72.0.0" date="2022-11-13"></release>
+    <release version="71.1.0" date="2022-10-09"></release>
+    <release version="71.0.0" date="2022-10-08"></release>
+    <release version="70.0.0" date="2022-08-14"></release>
+    <release version="69.0.0" date="2022-07-09"></release>
+    <release version="68.0.0" date="2022-05-22"></release>
+    <release version="67.0.0" date="2022-04-10"></release>
+    <release version="66.0.0" date="2022-03-13"></release>
+    <release version="65.0.0" date="2022-02-06"></release>
+    <release version="64.0.0" date="2021-12-27"></release>
+    <release version="63.0.0" date="2021-11-14"></release>
+    <release version="62.0.0" date="2021-10-10"></release>
+    <release version="61.0.0" date="2021-08-30"></release>
+    <release version="60.0.0" date="2021-07-31"></release>
+    <release version="59.0.0" date="2021-07-10"></release>
+    <release version="58.0.0" date="2021-06-13"></release>
+    <release version="57.0.0" date="2021-05-22"></release>
+    <release version="56.1.0" date="2021-04-09"></release>
+    <release version="56.0.0" date="2021-04-05"></release>
+    <release version="55.0.0" date="2021-03-06"></release>
+    <release version="54.0.0" date="2021-02-26"></release>
+    <release version="53.0.0" date="2021-01-30"></release>
+    <release version="52.0.0" date="2021-01-04"></release>
+    <release version="51.0.0" date="2020-10-04"></release>
+    <release version="50.0.0" date="2020-09-06"></release>
+    <release version="49.0.0" date="2020-08-02"></release>
+    <release version="48.0.0" date="2020-06-27"></release>
+    <release version="47.0.0" date="2020-05-30"></release>
+    <release version="46.0.0" date="2020-05-01"></release>
+    <release version="45.0.0" date="2020-04-04"></release>
+    <release version="44.0.0" date="2020-03-08"></release>
+    <release version="43.0.0" date="2020-01-26"></release>
+    <release version="42.0.0" date="2020-01-02"></release>
+    <release version="41.0.0" date="2019-12-06"></release>
+    <release version="40.0.0" date="2019-11-09"></release>
+    <release version="39.0.0" date="2019-11-04"></release>
+    <release version="38.0.0" date="2019-10-06"></release>
+    <release version="37.0.0" date="2019-08-24"></release>
+    <release version="36.0.0" date="2019-08-10"></release>
+    <release version="35.0.0" date="2019-06-22"></release>
+    <release version="34.0.0" date="2019-05-18"></release>
+    <release version="33.1.0" date="2019-04-14"></release>
+    <release version="33.0.0" date="2019-04-12"></release>
+    <release version="32.0.0" date="2019-03-12"></release>
+    <release version="31.0.0" date="2019-02-09"></release>
+    <release version="30.1.0" date="2019-01-05"></release>
+    <release version="30.0.0" date="2019-01-04"></release>
+    <release version="29.0.0" date="2018-12-01"></release>
+    <release version="28.2.0" date="2018-10-25"></release>
+    <release version="28.1.0" date="2018-10-23"></release>
+    <release version="28.0.0" date="2018-10-20"></release>
+    <release version="27.0.0" date="2018-09-26"></release>
+    <release version="26.0.0" date="2018-08-26"></release>
+    <release version="25.0.0" date="2018-07-12"></release>
+  </releases>
+</component>

@@ -1,0 +1,11 @@
+[package]
+name = "audioswitch-core"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+
+[dependencies]
+serde_json = "1"
+
+[build-dependencies]
+cmake = "0.1"
