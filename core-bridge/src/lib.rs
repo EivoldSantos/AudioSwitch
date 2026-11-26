@@ -10,6 +10,12 @@ extern "C" {
     fn as_scene_frames(request_json: *const c_char) -> *mut c_char;
     fn as_uniform_samples(request_json: *const c_char) -> *mut c_char;
     fn as_grab_frame(request_json: *const c_char) -> *mut c_char;
+    fn as_remap_subtitles(request_json: *const c_char) -> *mut c_char;
+    fn as_audio_bounds(request_json: *const c_char) -> *mut c_char;
+    fn as_select_tracks(request_json: *const c_char) -> *mut c_char;
+    fn as_extract_audio(request_json: *const c_char) -> *mut c_char;
+    fn as_sync_audio(request_json: *const c_char) -> *mut c_char;
+    fn as_extract_subtitles(request_json: *const c_char) -> *mut c_char;
 }
 
 /// Calls a native function that takes UTF-8 text and returns a v1 JSON envelope.
@@ -63,6 +69,36 @@ pub fn uniform_samples(request_json: &str) -> Result<serde_json::Value, String> 
 /// Single-frame grab at `-ss` after scale+pad (see `as_grab_frame`).
 pub fn grab_frame(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_grab_frame, request_json)
+}
+
+/// Remap SRT/ASS timestamps, or pass bitmap subtitles through (see `as_remap_subtitles`).
+pub fn remap_subtitles(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_remap_subtitles, request_json)
+}
+
+/// Scan a WAV for content bounds above a dB threshold (see `as_audio_bounds`).
+pub fn audio_bounds(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_audio_bounds, request_json)
+}
+
+/// Select foreign audio tracks from a probe-like stream list (see `as_select_tracks`).
+pub fn select_tracks(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_select_tracks, request_json)
+}
+
+/// Decode one audio stream to 48 kHz stereo PCM and optionally write WAV (see `as_extract_audio`).
+pub fn extract_audio(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_extract_audio, request_json)
+}
+
+/// Iterative atempo, concat and start delay (see `as_sync_audio`).
+pub fn sync_audio(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_sync_audio, request_json)
+}
+
+/// Extract subtitle streams and remap text timings (see `as_extract_subtitles`).
+pub fn extract_subtitles(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_extract_subtitles, request_json)
 }
 
 /// Failure in the same v1 envelope that the native core returns.

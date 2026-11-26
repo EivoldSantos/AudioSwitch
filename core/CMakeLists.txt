@@ -8,7 +8,8 @@ if(NOT AUDIOSWITCH_OPENCV_PREFIX AND NOT AUDIOSWITCH_BUILD_TESTS)
 endif()
 
 add_library(audioswitch_core STATIC src/common.cpp src/probe.cpp src/temporal.cpp src/temporal_api.cpp
-    src/visual.cpp src/scene.cpp src/visual_api.cpp src/grab.cpp src/uniform.cpp)
+    src/visual.cpp src/scene.cpp src/visual_api.cpp src/grab.cpp src/uniform.cpp
+    src/subtitles.cpp src/tracks.cpp src/wav.cpp src/tracks_api.cpp src/audio.cpp src/audio_api.cpp)
 target_compile_features(audioswitch_core PRIVATE cxx_std_17)
 target_include_directories(audioswitch_core PUBLIC include PRIVATE
     "${AUDIOSWITCH_FFMPEG_PREFIX}/include"
@@ -33,4 +34,15 @@ if(AUDIOSWITCH_BUILD_TESTS)
         target_compile_options(audioswitch_temporal_tests PRIVATE /EHsc /utf-8)
     endif()
     add_test(NAME temporal COMMAND audioswitch_temporal_tests)
+
+    add_executable(audioswitch_tracks_tests
+        tests/tracks_tests.cpp src/common.cpp src/subtitles.cpp src/tracks.cpp src/wav.cpp
+        src/tracks_api.cpp)
+    target_compile_features(audioswitch_tracks_tests PRIVATE cxx_std_17)
+    target_include_directories(audioswitch_tracks_tests PRIVATE include src "${NLOHMANN_JSON_INCLUDE}")
+    if(MSVC)
+        set_property(TARGET audioswitch_tracks_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        target_compile_options(audioswitch_tracks_tests PRIVATE /EHsc /utf-8)
+    endif()
+    add_test(NAME tracks COMMAND audioswitch_tracks_tests)
 endif()

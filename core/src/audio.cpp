@@ -1,0 +1,660 @@
+#include "audio.hpp"
+
+#include "ffmpeg_util.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+
+extern "C" {
+#include <libavutil/audio_fifo.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/opt.h>
+#include <libswresample/swresample.h>
+}
+
+// Forca o linker a puxar o objeto do filtro atempo do avfilter estatico (MSVC /OPT:REF).
+extern "C" const char ff_af_atempo;
+volatile const void *audioswitch_keep_atempo = &ff_af_atempo;
+
+namespace audioswitch::audio {
+namespace {
+
+using audioswitch::visual::ffutil::av_message;
+using audioswitch::visual::ffutil::CodecPtr;
+using audioswitch::visual::ffutil::FormatPtr;
+using audioswitch::visual::ffutil::FramePtr;
+using audioswitch::visual::ffutil::GraphPtr;
+using audioswitch::visual::ffutil::PacketPtr;
+
+struct SwrDeleter {
+    void operator()(SwrContext *c) const { swr_free(&c); }
+};
+struct SubtitleDeleter {
+    void operator()(AVCodecContext *c) const { avcodec_free_context(&c); }
+};
+
+int64_t first_frame(double seconds, int rate) {
+    return static_cast<int64_t>(std::ceil(seconds * static_cast<double>(rate) - 1e-12));
+}
+
+Pcm slice_pcm(const Pcm &in, double start, double end) {
+    Pcm out;
+    out.rate = in.rate;
+    out.channels = in.channels;
+    const int64_t total = in.frames();
+    int64_t a = std::max<int64_t>(0, first_frame(start, in.rate));
+    int64_t b = std::max<int64_t>(a, first_frame(end, in.rate));
+    if (b > total) b = total;
+    out.samples.assign(in.samples.begin() + a * in.channels, in.samples.begin() + b * in.channels);
+    return out;
+}
+
+Pcm silence(int rate, int channels, double seconds) {
+    Pcm out;
+    out.rate = rate;
+    out.channels = channels;
+    const int64_t frames = std::max<int64_t>(0, std::llround(seconds * rate));
+    out.samples.assign(static_cast<size_t>(frames * channels), 0);
+    return out;
+}
+
+void append_pcm(Pcm &dst, const Pcm &src) {
+    dst.samples.insert(dst.samples.end(), src.samples.begin(), src.samples.end());
+}
+
+double pcm_duration(const Pcm &pcm) {
+    return pcm.rate ? static_cast<double>(pcm.frames()) / pcm.rate : 0;
+}
+
+bool apply_atempo(const Pcm &in, double speed, Pcm &out, std::string &error) {
+    out.rate = in.rate;
+    out.channels = in.channels;
+    out.samples.clear();
+    if (in.samples.empty()) return true;
+    const AVFilter *abuffer = avfilter_get_by_name("abuffer");
+    const AVFilter *abuffersink = avfilter_get_by_name("abuffersink");
+    const AVFilter *atempo = avfilter_get_by_name("atempo");
+    if (!abuffer || !abuffersink || !atempo) {
+        error = "atempo filter is not available in this FFmpeg build";
+        return false;
+    }
+
+    AVFilterGraph *raw_graph = avfilter_graph_alloc();
+    if (!raw_graph) {
+        error = "Cannot allocate filter graph";
+        return false;
+    }
+    GraphPtr graph(raw_graph);
+
+    char args[256];
+    std::snprintf(args, sizeof(args),
+                  "time_base=1/%d:sample_rate=%d:sample_fmt=s16:channel_layout=stereo", in.rate, in.rate);
+    AVFilterContext *src = nullptr;
+    int status = avfilter_graph_create_filter(&src, abuffer, "in", args, nullptr, graph.get());
+    if (status < 0) {
+        error = "Cannot create abuffer: " + av_message(status);
+        return false;
+    }
+    AVFilterContext *sink = nullptr;
+    status = avfilter_graph_create_filter(&sink, abuffersink, "out", nullptr, nullptr, graph.get());
+    if (status < 0) {
+        error = "Cannot create abuffersink: " + av_message(status);
+        return false;
+    }
+    av_opt_set(sink, "sample_fmts", "s16", AV_OPT_SEARCH_CHILDREN);
+    char rate_text[16];
+    std::snprintf(rate_text, sizeof(rate_text), "%d", in.rate);
+    av_opt_set(sink, "sample_rates", rate_text, AV_OPT_SEARCH_CHILDREN);
+    av_opt_set(sink, "ch_layouts", "stereo", AV_OPT_SEARCH_CHILDREN);
+
+    AVFilterInOut *outputs = avfilter_inout_alloc();
+    AVFilterInOut *inputs = avfilter_inout_alloc();
+    if (!outputs || !inputs) {
+        avfilter_inout_free(&outputs);
+        avfilter_inout_free(&inputs);
+        error = "Cannot allocate filter endpoints";
+        return false;
+    }
+    outputs->name = av_strdup("in");
+    outputs->filter_ctx = src;
+    outputs->pad_idx = 0;
+    outputs->next = nullptr;
+    inputs->name = av_strdup("out");
+    inputs->filter_ctx = sink;
+    inputs->pad_idx = 0;
+    inputs->next = nullptr;
+    char filter[64];
+    std::snprintf(filter, sizeof(filter), "atempo=%.8f", speed);
+    status = avfilter_graph_parse_ptr(graph.get(), filter, &inputs, &outputs, nullptr);
+    avfilter_inout_free(&inputs);
+    avfilter_inout_free(&outputs);
+    if (status < 0) {
+        error = "Cannot parse atempo graph: " + av_message(status);
+        return false;
+    }
+    status = avfilter_graph_config(graph.get(), nullptr);
+    if (status < 0) {
+        error = "Cannot config atempo graph: " + av_message(status);
+        return false;
+    }
+
+    FramePtr frame(av_frame_alloc());
+    FramePtr filtered(av_frame_alloc());
+    if (!frame || !filtered) {
+        error = "Cannot allocate audio frame";
+        return false;
+    }
+
+    const int ch = in.channels;
+    const int64_t total = in.frames();
+    const int block = 1024;
+    int64_t sent = 0;
+    auto pull = [&]() -> bool {
+        while (true) {
+            const int got = av_buffersink_get_frame(sink, filtered.get());
+            if (got == AVERROR(EAGAIN) || got == AVERROR_EOF) return true;
+            if (got < 0) {
+                error = "Cannot pull atempo frame: " + av_message(got);
+                return false;
+            }
+            const int n = filtered->nb_samples;
+            const size_t before = out.samples.size();
+            out.samples.resize(before + static_cast<size_t>(n * ch));
+            if (av_sample_fmt_is_planar(static_cast<AVSampleFormat>(filtered->format))) {
+                for (int i = 0; i < n; ++i) {
+                    for (int c = 0; c < ch; ++c) {
+                        const auto *plane = reinterpret_cast<const int16_t *>(filtered->extended_data[c]);
+                        out.samples[before + static_cast<size_t>(i * ch + c)] = plane[i];
+                    }
+                }
+            } else {
+                std::memcpy(out.samples.data() + before, filtered->extended_data[0],
+                            static_cast<size_t>(n * ch) * sizeof(int16_t));
+            }
+            av_frame_unref(filtered.get());
+        }
+    };
+
+    while (sent < total) {
+        const int n = static_cast<int>(std::min<int64_t>(block, total - sent));
+        frame->nb_samples = n;
+        frame->format = AV_SAMPLE_FMT_S16;
+        frame->sample_rate = in.rate;
+        av_channel_layout_default(&frame->ch_layout, ch);
+        frame->pts = sent;
+        status = av_frame_get_buffer(frame.get(), 0);
+        if (status < 0) {
+            error = "Cannot allocate atempo input: " + av_message(status);
+            return false;
+        }
+        std::memcpy(frame->extended_data[0], in.samples.data() + sent * ch,
+                    static_cast<size_t>(n * ch) * sizeof(int16_t));
+        status = av_buffersrc_add_frame_flags(src, frame.get(), AV_BUFFERSRC_FLAG_KEEP_REF);
+        av_frame_unref(frame.get());
+        if (status < 0) {
+            error = "Cannot push atempo input: " + av_message(status);
+            return false;
+        }
+        if (!pull()) return false;
+        sent += n;
+    }
+    status = av_buffersrc_add_frame_flags(src, nullptr, 0);
+    if (status < 0 && status != AVERROR_EOF) {
+        error = "Cannot flush atempo: " + av_message(status);
+        return false;
+    }
+    return pull();
+}
+
+Pcm trim_or_pad(const Pcm &in, double target, bool &corrected) {
+    Pcm out = in;
+    const double have = pcm_duration(in);
+    const double gap = target - have;
+    corrected = false;
+    if (std::fabs(gap) * 1000.0 <= 0) return out;
+    const int64_t want = std::max<int64_t>(0, std::llround(target * in.rate));
+    const int64_t have_n = in.frames();
+    if (want > have_n) {
+        out.samples.insert(out.samples.end(), static_cast<size_t>((want - have_n) * in.channels), 0);
+        corrected = true;
+    } else if (want < have_n) {
+        out.samples.resize(static_cast<size_t>(want * in.channels));
+        corrected = true;
+    }
+    return out;
+}
+
+bool process_segment(const Pcm &foreign, const SegmentSpec &spec, int index, bool first, bool last,
+                     double first_adjust_ms, double last_adjust_ms, int max_iterations,
+                     double target_precision_ms, SegmentReport &report, Pcm &out, std::string &error) {
+    double start = spec.foreign_start;
+    double end = spec.foreign_end;
+    double prepend = 0;
+    double append = 0;
+    if (first && first_adjust_ms != 0) {
+        const double adjust = first_adjust_ms / 1000.0;
+        if (adjust < 0) start -= adjust;
+        else prepend = adjust;
+    }
+    if (last && last_adjust_ms != 0) {
+        const double adjust = last_adjust_ms / 1000.0;
+        if (adjust < 0) end += adjust;
+        else append = adjust;
+    }
+    const double base = end - start;
+    const double foreign_duration = base + prepend + append;
+    const double target = spec.ref_end - spec.ref_start;
+    report.index = index;
+    report.target = target;
+    if (target <= 0 || base <= 0 || foreign_duration <= 0) {
+        error = "Invalid segment duration";
+        return false;
+    }
+    double speed = clamp_atempo(foreign_duration / target);
+    Pcm sliced = slice_pcm(foreign, start, end);
+    if (prepend > 0) {
+        Pcm padded = silence(foreign.rate, foreign.channels, prepend);
+        append_pcm(padded, sliced);
+        sliced = std::move(padded);
+    }
+    if (append > 0) append_pcm(sliced, silence(foreign.rate, foreign.channels, append));
+
+    Pcm best;
+    double best_diff = 1e300;
+    const double precision = target_precision_ms / 1000.0;
+    for (int iter = 0; iter < max_iterations; ++iter) {
+        Pcm processed;
+        if (!apply_atempo(sliced, speed, processed, error)) return false;
+        const double duration = pcm_duration(processed);
+        const double diff = duration - target;
+        report.iterations = iter + 1;
+        report.speed = speed;
+        report.duration = duration;
+        report.diff_ms = diff * 1000.0;
+        if (std::fabs(diff) < best_diff) {
+            best_diff = std::fabs(diff);
+            best = processed;
+        }
+        if (std::fabs(diff) <= precision) break;
+        if (iter + 1 < max_iterations) speed = next_atempo(speed, duration, target);
+    }
+    const double gap = target - pcm_duration(best);
+    if (std::fabs(gap) > precision) {
+        bool corrected = false;
+        out = trim_or_pad(best, target, corrected);
+        report.corrected = corrected;
+        report.duration = pcm_duration(out);
+        report.diff_ms = (report.duration - target) * 1000.0;
+    } else {
+        out = best;
+    }
+    return true;
+}
+
+std::string language_of(const AVStream *stream) {
+    auto *entry = av_dict_get(stream->metadata, "language", nullptr, 0);
+    return entry ? std::string(entry->value) : std::string("und");
+}
+
+}  // namespace
+
+bool atempo_range(const Pcm &in, double start, double end, double speed, Pcm &out, std::string &error) {
+    const Pcm sliced = slice_pcm(in, start, end);
+    return apply_atempo(sliced, clamp_atempo(speed), out, error);
+}
+
+ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
+    ExtractAudioResult result;
+    if (request.path.empty()) {
+        result.error = "Media path is empty";
+        return result;
+    }
+    AVFormatContext *raw = nullptr;
+    AVDictionary *options = nullptr;
+    av_dict_set(&options, "protocol_whitelist", "file", 0);
+    int status = avformat_open_input(&raw, request.path.c_str(), nullptr, &options);
+    av_dict_free(&options);
+    if (status < 0) {
+        result.error = "Cannot open media: " + av_message(status);
+        return result;
+    }
+    FormatPtr input(raw);
+    status = avformat_find_stream_info(input.get(), nullptr);
+    if (status < 0) {
+        result.error = "Cannot probe media: " + av_message(status);
+        return result;
+    }
+    int index = request.stream_index;
+    if (index < 0) {
+        index = av_find_best_stream(input.get(), AVMEDIA_TYPE_AUDIO, -1, -1, nullptr, 0);
+    }
+    if (index < 0 || static_cast<unsigned>(index) >= input->nb_streams ||
+        input->streams[index]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) {
+        result.error = "Audio stream not found";
+        return result;
+    }
+    const AVStream *stream = input->streams[index];
+    result.stream_index = index;
+    result.language = language_of(stream);
+    const AVCodec *decoder = avcodec_find_decoder(stream->codecpar->codec_id);
+    if (!decoder) {
+        result.error = "Audio decoder is not available";
+        return result;
+    }
+    CodecPtr codec(avcodec_alloc_context3(decoder));
+    if (!codec) {
+        result.error = "Cannot allocate decoder";
+        return result;
+    }
+    status = avcodec_parameters_to_context(codec.get(), stream->codecpar);
+    if (status < 0 || avcodec_open2(codec.get(), decoder, nullptr) < 0) {
+        result.error = "Cannot open audio decoder";
+        return result;
+    }
+
+    SwrContext *swr_raw = nullptr;
+    AVChannelLayout out_layout{};
+    av_channel_layout_default(&out_layout, request.channels);
+    status = swr_alloc_set_opts2(&swr_raw, &out_layout, AV_SAMPLE_FMT_S16, request.sample_rate, &codec->ch_layout,
+                                 codec->sample_fmt, codec->sample_rate, 0, nullptr);
+    std::unique_ptr<SwrContext, SwrDeleter> swr(swr_raw);
+    av_channel_layout_uninit(&out_layout);
+    if (status < 0 || swr_init(swr.get()) < 0) {
+        result.error = "Cannot initialize resampler";
+        return result;
+    }
+
+    result.pcm.rate = request.sample_rate;
+    result.pcm.channels = request.channels;
+    PacketPtr packet(av_packet_alloc());
+    FramePtr frame(av_frame_alloc());
+    if (!packet || !frame) {
+        result.error = "Cannot allocate audio frame";
+        return result;
+    }
+
+    auto convert = [&](const AVFrame *decoded) {
+        const int out_samples =
+            swr_get_out_samples(swr.get(), decoded ? decoded->nb_samples : 0) + 32;
+        std::vector<int16_t> buffer(static_cast<size_t>(std::max(out_samples, 32) * request.channels));
+        uint8_t *dst[1] = {reinterpret_cast<uint8_t *>(buffer.data())};
+        const uint8_t **src = decoded ? const_cast<const uint8_t **>(decoded->extended_data) : nullptr;
+        const int got = swr_convert(swr.get(), dst, out_samples, src, decoded ? decoded->nb_samples : 0);
+        if (got > 0) {
+            result.pcm.samples.insert(result.pcm.samples.end(), buffer.begin(),
+                                      buffer.begin() + got * request.channels);
+        }
+    };
+
+    while (av_read_frame(input.get(), packet.get()) >= 0) {
+        if (packet->stream_index != index) {
+            av_packet_unref(packet.get());
+            continue;
+        }
+        if (avcodec_send_packet(codec.get(), packet.get()) >= 0) {
+            while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
+                convert(frame.get());
+                av_frame_unref(frame.get());
+            }
+        }
+        av_packet_unref(packet.get());
+    }
+    avcodec_send_packet(codec.get(), nullptr);
+    while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
+        convert(frame.get());
+        av_frame_unref(frame.get());
+    }
+    convert(nullptr);
+
+    if (!request.output.empty()) {
+        std::string write_error;
+        if (!write_wav(request.output, result.pcm, write_error)) {
+            result.error = write_error;
+            return result;
+        }
+    }
+    result.ok = true;
+    result.codec = avcodec_get_name(stream->codecpar->codec_id);
+    return result;
+}
+
+SyncResult sync_audio(const SyncRequest &request) {
+    SyncResult result;
+    Pcm foreign;
+    if (!read_wav(request.foreign_wav, foreign, result.error)) return result;
+    if (request.anchors.size() < 2) {
+        result.error = "Need at least two anchors";
+        return result;
+    }
+    result.sample_rate = foreign.rate;
+    result.channels = foreign.channels;
+    result.delay_seconds = request.anchors.front().first;
+    result.delay_ms = static_cast<int>(result.delay_seconds * 1000.0);
+    result.expected = request.anchors.back().first - request.anchors.front().first;
+
+    Pcm concatenated;
+    concatenated.rate = foreign.rate;
+    concatenated.channels = foreign.channels;
+    const int n = static_cast<int>(request.anchors.size()) - 1;
+    for (int i = 0; i < n; ++i) {
+        SegmentSpec spec;
+        spec.ref_start = request.anchors[i].first;
+        spec.ref_end = request.anchors[i + 1].first;
+        spec.foreign_start = request.anchors[i].second;
+        spec.foreign_end = request.anchors[i + 1].second;
+        SegmentReport report;
+        Pcm piece;
+        if (!process_segment(foreign, spec, i + 1, i == 0, i + 1 == n, request.first_adjust_ms,
+                             request.last_adjust_ms, request.max_iterations, request.target_precision_ms, report,
+                             piece, result.error)) {
+            return result;
+        }
+        result.segments.push_back(report);
+        append_pcm(concatenated, piece);
+    }
+    result.content_duration = pcm_duration(concatenated);
+    Pcm final_pcm = concatenated;
+    if (result.delay_seconds >= kMinDelayS && result.delay_ms > 0) {
+        Pcm delayed = silence(foreign.rate, foreign.channels, result.delay_ms / 1000.0);
+        append_pcm(delayed, concatenated);
+        final_pcm = delayed;
+        final_pcm.rate = foreign.rate;
+        final_pcm.channels = foreign.channels;
+    }
+    result.duration = pcm_duration(final_pcm);
+    result.samples = final_pcm.frames();
+    if (!request.output.empty() && !write_wav(request.output, final_pcm, result.error)) return result;
+    result.ok = true;
+    return result;
+}
+
+ExtractSubtitlesResult extract_subtitles(const ExtractSubtitlesRequest &request) {
+    ExtractSubtitlesResult result;
+    if (request.path.empty()) {
+        result.error = "Media path is empty";
+        return result;
+    }
+    AVFormatContext *raw = nullptr;
+    AVDictionary *options = nullptr;
+    av_dict_set(&options, "protocol_whitelist", "file", 0);
+    int status = avformat_open_input(&raw, request.path.c_str(), nullptr, &options);
+    av_dict_free(&options);
+    if (status < 0) {
+        result.error = "Cannot open media: " + av_message(status);
+        return result;
+    }
+    FormatPtr input(raw);
+    status = avformat_find_stream_info(input.get(), nullptr);
+    if (status < 0) {
+        result.error = "Cannot probe media: " + av_message(status);
+        return result;
+    }
+
+    namespace fs = std::filesystem;
+    fs::path dir = request.output_dir.empty() ? fs::temp_directory_path() : fs::path(request.output_dir);
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+
+    struct Pending {
+        int index = 0;
+        std::string codec;
+        std::string language;
+        subtitles::Kind kind = subtitles::Kind::Srt;
+        CodecPtr decoder;
+        std::string header;
+        std::vector<subtitles::Cue> cues;
+        std::string ass_text;
+        std::vector<uint8_t> bitmap;
+    };
+    std::vector<Pending> streams;
+    for (unsigned i = 0; i < input->nb_streams; ++i) {
+        const AVStream *stream = input->streams[i];
+        if (stream->codecpar->codec_type != AVMEDIA_TYPE_SUBTITLE) continue;
+        Pending pending;
+        pending.index = static_cast<int>(i);
+        pending.codec = avcodec_get_name(stream->codecpar->codec_id);
+        pending.language = language_of(stream);
+        pending.kind = subtitles::detect_kind("", pending.codec);
+        const AVCodec *decoder = avcodec_find_decoder(stream->codecpar->codec_id);
+        if (decoder && pending.kind != subtitles::Kind::Bitmap) {
+            pending.decoder.reset(avcodec_alloc_context3(decoder));
+            if (pending.decoder) {
+                avcodec_parameters_to_context(pending.decoder.get(), stream->codecpar);
+                pending.decoder->pkt_timebase = stream->time_base;
+                if (avcodec_open2(pending.decoder.get(), decoder, nullptr) < 0) pending.decoder.reset();
+            }
+        }
+        if (stream->codecpar->extradata && stream->codecpar->extradata_size > 0) {
+            pending.header.assign(reinterpret_cast<const char *>(stream->codecpar->extradata),
+                                  static_cast<size_t>(stream->codecpar->extradata_size));
+            while (!pending.header.empty() && pending.header.back() == '\0') pending.header.pop_back();
+        }
+        streams.push_back(std::move(pending));
+    }
+    if (streams.empty()) {
+        result.ok = true;
+        return result;
+    }
+
+    PacketPtr packet(av_packet_alloc());
+    auto find_pending = [&](int index) -> Pending * {
+        for (auto &item : streams) {
+            if (item.index == index) return &item;
+        }
+        return nullptr;
+    };
+
+    while (av_read_frame(input.get(), packet.get()) >= 0) {
+        Pending *item = find_pending(packet->stream_index);
+        if (!item) {
+            av_packet_unref(packet.get());
+            continue;
+        }
+        if (item->kind == subtitles::Kind::Bitmap) {
+            item->bitmap.insert(item->bitmap.end(), packet->data, packet->data + packet->size);
+            av_packet_unref(packet.get());
+            continue;
+        }
+        if (!item->decoder) {
+            av_packet_unref(packet.get());
+            continue;
+        }
+        AVSubtitle sub{};
+        int got = 0;
+        avcodec_decode_subtitle2(item->decoder.get(), &sub, &got, packet.get());
+        if (got) {
+            double start = 0;
+            if (sub.pts != AV_NOPTS_VALUE) start = static_cast<double>(sub.pts) / AV_TIME_BASE;
+            else if (packet->pts != AV_NOPTS_VALUE)
+                start = packet->pts * av_q2d(input->streams[packet->stream_index]->time_base);
+            const double end = start + sub.end_display_time / 1000.0;
+            for (unsigned r = 0; r < sub.num_rects; ++r) {
+                const AVSubtitleRect *rect = sub.rects[r];
+                if (rect->ass && item->kind == subtitles::Kind::Ass) {
+                    if (!item->ass_text.empty()) item->ass_text.push_back('\n');
+                    item->ass_text += rect->ass;
+                } else if (rect->text) {
+                    subtitles::Cue cue;
+                    cue.start = start;
+                    cue.end = end;
+                    cue.text = rect->text;
+                    item->cues.push_back(std::move(cue));
+                } else if (rect->ass) {
+                    subtitles::Cue cue;
+                    cue.start = start;
+                    cue.end = end;
+                    cue.text = rect->ass;
+                    item->cues.push_back(std::move(cue));
+                }
+            }
+            avsubtitle_free(&sub);
+        }
+        av_packet_unref(packet.get());
+    }
+
+    for (auto &item : streams) {
+        SubtitleFile file;
+        file.original_index = item.index;
+        file.language = item.language;
+        file.codec = item.codec;
+        file.passthrough = item.kind == subtitles::Kind::Bitmap;
+        const char *ext = file.passthrough ? ".sup" : (item.kind == subtitles::Kind::Ass ? ".ass" : ".srt");
+        char name[64];
+        std::snprintf(name, sizeof(name), "subtitle_%d%s", item.index, ext);
+        file.path = (dir / name).string();
+        file.format = subtitles::kind_name(item.kind);
+
+        if (file.passthrough) {
+            std::ofstream out(file.path, std::ios::binary);
+            if (out && !item.bitmap.empty()) {
+                out.write(reinterpret_cast<const char *>(item.bitmap.data()),
+                          static_cast<std::streamsize>(item.bitmap.size()));
+            }
+            result.files.push_back(std::move(file));
+            continue;
+        }
+
+        std::string original;
+        if (item.kind == subtitles::Kind::Ass) {
+            original = item.header;
+            if (!original.empty() && original.back() != '\n') original.push_back('\n');
+            original += item.ass_text;
+            if (!item.ass_text.empty() && item.ass_text.back() != '\n') original.push_back('\n');
+        } else {
+            original = subtitles::write_srt(item.cues);
+        }
+
+        if (request.remap && !request.anchors.empty()) {
+            auto remapped = subtitles::remap_text(original, item.kind, request.anchors);
+            if (!remapped.ok) {
+                result.error = remapped.error_message;
+                return result;
+            }
+            std::string write_error;
+            if (!subtitles::write_text_file(file.path, remapped.output, write_error)) {
+                result.error = write_error;
+                return result;
+            }
+            file.kept = static_cast<int>(remapped.cues.size());
+            file.dropped = static_cast<int>(remapped.dropped.size());
+            result.dropped.insert(result.dropped.end(), remapped.dropped.begin(), remapped.dropped.end());
+        } else {
+            std::string write_error;
+            if (!subtitles::write_text_file(file.path, original, write_error)) {
+                result.error = write_error;
+                return result;
+            }
+            file.kept = static_cast<int>(item.cues.size());
+        }
+        result.files.push_back(std::move(file));
+    }
+    result.ok = true;
+    return result;
+}
+
+}  // namespace audioswitch::audio

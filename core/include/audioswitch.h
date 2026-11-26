@@ -48,6 +48,31 @@ char *as_uniform_samples(const char *request_json);
 /* Diagnostic: one frame at -ss time, after scale+pad to 854x480. Request: {path, time, width?, height?}. */
 char *as_grab_frame(const char *request_json);
 
+/* Phase 3: tracks. All three take UTF-8 JSON and return a schemaVersion 1 envelope. */
+
+/* Remap SRT/ASS (or bitmap passthrough). Request: {path|text, format?: "srt"|"ass"|"bitmap",
+   codec?, anchors: [{ref,foreign}|[ref,foreign]], output?}. Result: text, kept, dropped[{index,start,end,reason}]. */
+char *as_remap_subtitles(const char *request_json);
+
+/* WAV silence scan (legacy audio_boundaries). Request: {path, thresholdDb? (-40)}. */
+char *as_audio_bounds(const char *request_json);
+
+/* Select foreign audio tracks. Request: {streams: probe-like, foreignTracks?: "all"|"primary"|"1,2",
+   primaryIndex?, refLang?, foreignLang?, refStreamIndex?, foreignStreamIndex?}. */
+char *as_select_tracks(const char *request_json);
+
+/* Decode one audio stream to PCM s16le 48 kHz stereo (libswresample) and optionally write WAV.
+   Request: {path, streamIndex?, sampleRate?, channels?, output?}. */
+char *as_extract_audio(const char *request_json);
+
+/* Iterative atempo + concat + start delay. Request: {foreignWav, anchors:[{ref,foreign}], output?,
+   firstAdjustMs?, lastAdjustMs?, maxIterations?, targetPrecisionMs?}. */
+char *as_sync_audio(const char *request_json);
+
+/* Extract subtitle streams; remap text unless remap=false. Bitmap codecs are copied unchanged.
+   Request: {path, outputDir, anchors?:[{ref,foreign}], remap?}. */
+char *as_extract_subtitles(const char *request_json);
+
 #ifdef __cplusplus
 }
 #endif
