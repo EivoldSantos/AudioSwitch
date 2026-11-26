@@ -13,8 +13,8 @@
 
 ## Decisões a fechar por evidência
 
-- **FFmpeg:** matriz de codecs/contêineres liberados e configuração real das libs após migrar filtros e mux. Evidência na fase 3 ou 4.
-- **Resample:** o oráculo usa `aresample=resampler=soxr`, que só existe no FFmpeg com `libsoxr`. Ou o build estático inclui `libsoxr` (e a licença do pacote é reavaliada), ou o filtro é trocado e a paridade de áudio recaracterizada. Evidência: achado A1 em `tests/golden/ACHADOS.md`.
+- **FFmpeg:** matriz de codecs/contêineres liberados e configuração real das libs após migrar o mux (fase 4). A fase 3 já habilitou `atempo`/`atrim`, encoder `pcm_s16le` e muxers `wav`/`srt`/`ass`/`sup`.
+- **Resample:** **fechado na fase 3.** O nativo usa `libswresample` (sem `libsoxr`). Limites de silêncio batem com o golden soxr quando o WAV vem do oráculo; a duração do WAV sincronizado coincide com a medida do oráculo (achado A1).
 - **Matroska:** dependências mínimas, como remover saída fatal e quais caminhos são reentrantes. Se os testes falharem, mantenha a execução Matroska serializada e corrija a integração antes do release.
 - **Paridade:** comportamento de intervalos uniformes, seleção automática e limiares nas bordas; registre a saída observada antes de migrar.
 - **Preview:** codec/contêiner de proxy, papel do WebView2 e orçamento de disco, validados no mesmo Windows alvo.
@@ -80,6 +80,21 @@ Pontos que o gate não cobre: fixtures sintéticas (sem conteúdo real, PGS/VobS
 
 O gate da fase 2 está fechado: matching por cena, amostragem uniforme e correção por edição manual têm paridade com o baseline.
 
+**Evidência da fase 3 (faixas: áudio iterativo, SRT/ASS, passthrough bitmap):**
+
+| Item | Resultado |
+|---|---|
+| Módulo nativo | `core/src/subtitles.cpp` (parse/write SRT e ASS, `adjust_subtitle_timing`, bitmap passthrough), `tracks.cpp` (`foreign_tracks` all/primary/índices e fallback de idioma), `wav.cpp` (limites dBFS no PCM s16le), `audio.cpp` (decode+swr, atempo iterativo, concat, `adelay` em ms). ABI: `as_remap_subtitles`, `as_audio_bounds`, `as_select_tracks`, `as_extract_audio`, `as_sync_audio`, `as_extract_subtitles`. CLI com os mesmos verbos |
+| FFmpeg | Filtros `abuffer`/`atempo`/`atrim`/`adelay`/…, encoder `pcm_s16le`, muxers `wav`/`srt`/`ass`/`sup`. Sem `libsoxr` (A1). `scripts/build-ffmpeg.sh` recompila `libavfilter/*.o` quando a lista de filtros muda |
+| Testes unitários | `audioswitch_tracks_tests`: SRT, ASS com vírgulas e tags, descarte na borda, passthrough bitmap, `--foreign_tracks 2,9`, limites WAV sintéticos, laco `next_atempo` |
+| Paridade de legendas | `tracks_parity.py --subs-only`: 71 streams SRT/ASS (incluindo Unicode e ASS com vírgulas) geram o mesmo arquivo que o oráculo, com os mesmos descartes |
+| Paridade de faixas | 5 casos `tracks_*` / `stream_idx_explicit` / `lang_not_found`: idiomas `por`/`spa`, aviso do índice 9, fallback de idioma |
+| Paridade de limites | 12 medições a −40/−30 dB nos WAV soxr do oráculo: `startSample`/`endSample` idênticos a `audio_bounds.json` |
+| Paridade de áudio | 37 casos: WAV 48 kHz estéreo; duração concatenada a ≤5 ms da medida do oráculo; atraso truncado a milissegundos como `adelay` |
+| Bitmap | Codecs PGS/VobSub classificados como passthrough (sem retiming). Fixtures sintéticas não incluem `.sup`; a cópia do payload está coberta no unitário |
+
+O gate da fase 3 está fechado: arquivos separados de áudio e legenda têm duração, mapeamento, idiomas e formatos corretos.
+
 **Casca da fase 6 (6a · UI sem o motor):** as telas da spec 11 estão no desktop. O probe, o rascunho e o pareamento SxxExx são reais. Analisar, enfileirar, pausar, player e revisão chamam comandos já nomeados e recebem `not_implemented`. Isto **não** fecha o gate da fase 6.
 
 | Item | Resultado |
@@ -90,4 +105,4 @@ O gate da fase 2 está fechado: matching por cena, amostragem uniforme e correç
 | Stub | `start_job`, `pause_job`, `resume_job`, `cancel_job`, `retry_job`, `approve_review`, `recalculate_review`, `generate_preview` devolvem `{ok:false, error:{code:"not_implemented"}}` |
 | Fora desta casca | Player com proxy, âncoras reais, SQLite, render e o gate “dois idiomas e fluxos completos” |
 
-As fases 3–5 e a ligação da UI ao motor (6b) continuam planejadas.
+As fases 4–5 e a ligação da UI ao motor (6b) continuam planejadas.

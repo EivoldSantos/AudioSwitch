@@ -8,7 +8,7 @@ Cada achado cita o golden que o prova. Os JSON ficam em `cases/` e `batch/`.
 
 | # | Achado | Evidência |
 |---|---|---|
-| A1 | O oráculo exige `aresample=resampler=soxr`. O FFmpeg "essentials" não tem `libsoxr`; só o build "full" roda. A configuração real do FFmpeg do produto precisa incluir `libsoxr` (ou o filtro precisa ser trocado e re-caracterizado). | `oracle.lock.json` (`ffmpeg.libsoxr_enabled: true`, `ffmpeg.why_full`) |
+| A1 | O oráculo exige `aresample=resampler=soxr`. **Fase 3:** o FFmpeg nativo não inclui `libsoxr`; a extração PCM usa `libswresample`. Os limites WAV do golden (soxr) continuam válidos quando o nativo analisa o WAV extraído pelo oráculo (12 medições idênticas). A duração do áudio sincronizado nativo coincide com a duração medida pelo oráculo (37 casos, 5 ms). | `oracle.lock.json`, `audio_bounds.json`, `tracks_parity.py` |
 | A2 | As ferramentas são localizadas por `shutil.which` no `PATH`. "Sem MKVToolNix" significa não tê-lo no `PATH`, e o harness usa um `PATH` mínimo para isso. | `common.py::tool_env`, `cases/sync_offset_nomkv*.json` |
 | A3 | Sem `ffmpeg` no `PATH` o legado sai com código 1 e lista `ffmpeg` e `ffprobe` ausentes. | `cases/err_no_ffmpeg.json` |
 
@@ -53,6 +53,8 @@ Cada achado cita o golden que o prova. Os JSON ficam em `cases/` e `batch/`.
 | S5 | O codec do áudio injetado segue `--mux_foreign_codec`: `ac3` resulta em `ac3`; `copy` resulta em `pcm_s16le`, porque o temporário é WAV e "copy" só o repassa. | `cases/mux_ac3.json`, `cases/mux_codec_copy.json` (`output_inventory`) |
 | S6 | `--foreign_tracks all` traz as faixas `por` e `spa`. `--foreign_tracks 2,9` (o índice 9 não existe) entrega só `spa`, sem erro. `--foreign_tracks 7,8` (nenhum válido) sai com 1. | `cases/tracks_all.json`, `cases/tracks_indices.json`, `cases/err_foreign_tracks_none_valid.json` |
 | S7 | Com `--foreign_lang x1` (código inválido) o legado sai com 1 e a mensagem cita `invalid language 'None'`, não `'x1'`. Vale conferir contra a spec 08. | `cases/err_invalid_lang.json` |
+| S8 | O atraso de áudio (`ref_delay`) **não** entra na fórmula das legendas. A primeira cue do `foreign_offset` (3,00–6,00 s) cai antes do primeiro segmento (3,00 s) e é descartada; as demais são esticadas só com o mapa de segmentos. ASS preserva cabeçalho, estilos e vírgulas no texto. | `cases/sync_offset.json` (`warnings` DROPPED), `tracks_parity.py` (71 streams) |
+| S9 | PGS/VobSub (`hdmv_pgs_subtitle`, `dvd_subtitle`, `xsub`) são passthrough: o legado extrai sem retiming. As fixtures sintéticas não têm bitmap; o nativo classifica o codec e copia o payload. | `AVSync.py` (`BITMAP_CODECS`), spec 06 |
 
 ## Cache, CLI e processo
 
