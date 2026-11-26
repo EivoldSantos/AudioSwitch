@@ -20,6 +20,18 @@ jobs:
       - name: Build static FFmpeg
         shell: msys2 {0}
         run: bash scripts/build-ffmpeg.sh
+      - name: Build static OpenCV
+        shell: msys2 {0}
+        run: bash scripts/build-opencv.sh
+      - name: Native unit tests (temporal logic)
+        shell: pwsh
+        run: |
+          cmake -S core -B build/core-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DAUDIOSWITCH_BUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/core-tests --target audioswitch_temporal_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./build/core-tests/audioswitch_temporal_tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and test native CLI
         shell: pwsh
         run: |

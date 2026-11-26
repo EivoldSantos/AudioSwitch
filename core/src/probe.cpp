@@ -1,12 +1,9 @@
 #include "audioswitch.h"
 
-#include <cstdlib>
-#include <cstring>
-#include <exception>
 #include <memory>
 #include <string>
 
-#include <nlohmann/json.hpp>
+#include "json_util.hpp"
 
 extern "C" {
 #include <libavcodec/codec_desc.h>
@@ -15,18 +12,14 @@ extern "C" {
 }
 
 namespace {
-using nlohmann::json;
+using audioswitch::failure;
+using audioswitch::json;
 
 struct CloseInput {
     void operator()(AVFormatContext *input) const {
         avformat_close_input(&input);
     }
 };
-
-json failure(const char *code, const char *message) {
-    return {{"schemaVersion", 1}, {"ok", false},
-            {"error", {{"code", code}, {"message", message}}}};
-}
 
 json ffmpeg_failure(const char *code, int status) {
     char message[AV_ERROR_MAX_STRING_SIZE]{};
@@ -82,28 +75,8 @@ json probe(const char *path) {
             {"chapterCount", input->nb_chapters}, {"streams", std::move(streams)}};
 }
 
-char *copy_json(const json &value) {
-    const auto text = value.dump(-1, ' ', false, json::error_handler_t::replace);
-    auto *buffer = static_cast<char *>(std::malloc(text.size() + 1));
-    if (buffer) {
-        std::memcpy(buffer, text.c_str(), text.size() + 1);
-    }
-    return buffer;
-}
 }  // namespace
 
 extern "C" char *as_probe_media(const char *path_utf8) {
-    try {
-        return copy_json(probe(path_utf8));
-    } catch (...) {
-        try {
-            return copy_json(failure("internal_error", "Native media probe failed"));
-        } catch (...) {
-            return nullptr;
-        }
-    }
-}
-
-extern "C" void as_string_free(char *value) {
-    std::free(value);
+    return audioswitch::guarded([&] { return probe(path_utf8); });
 }
