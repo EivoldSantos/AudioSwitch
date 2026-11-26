@@ -36,6 +36,11 @@ Execute a partir de `tests/characterization/`:
 | `python run_baseline.py --record [--cases a,b]` | Reexecuta o oráculo e regrava `tests/golden/cases/*.json` |
 | `python run_baseline.py --check [--cases a,b]` | Reexecuta e falha se algum campo divergir do golden |
 | `python batch_baseline.py --record\|--check` | Mesmo para o pareamento `SxxExx` do `AVSync_batch.py` |
+| `python capture_audio_bounds.py [--check]` | Grava ou confere `audio_bounds.json`: início e fim exatos do conteúdo de áudio a 48 kHz (sync) e a 8 kHz mono (`quick`, estágio uniforme), a −40 e −30 dB |
+| `python temporal_parity.py [--cases a,b] [--no-grammar]` | Fase 2: compara a lógica temporal nativa com o baseline (CSV de segmentos, contagens, gramática de pontos forçados, edição manual). Exige `AUDIOSWITCH_CLI` |
+| `python visual_parity.py [--frames-only\|--anchors-only\|--uniform-only\|--grabs-only] [--cases a,b]` | Fase 2: matching visual nativo contra o oráculo (`-cpuflags 0`): cenas, âncoras, grabs 854×480 e amostragem uniforme (os 3 casos `uniform_*`, CSV contra o baseline). Exige `AUDIOSWITCH_CLI` e `libx265` no FFmpeg para o vídeo de 10 bits |
+
+`temporal_parity.py` usa as âncoras do checkpoint (`cache_anchors`) e os limites de `audio_bounds.json` (48 kHz) como entrada da segmentação nativa com a política `legacy`. Os limites precisam ser exatos: o início real da referência é 1,0000417 s, e com 1,0 s o filtro de 5 s manteria uma âncora que o legado descarta. Os casos `uniform_*` são cobertos por `visual_parity.py`: as âncoras extras não ficam no checkpoint e dependem do estágio visual mais a extração a 8 kHz.
 
 ## Fixtures
 

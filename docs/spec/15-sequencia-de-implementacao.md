@@ -52,4 +52,42 @@ Correções feitas durante o gate: a pré-validação do caminho no bridge Rust 
 
 Pontos que o gate não cobre: fixtures sintéticas (sem conteúdo real, PGS/VobSub, planos escuros ou silêncio longo) e um único ambiente. O baseline só foi executado neste Windows; a CI do workflow ainda não roda o harness. A decisão sobre FFmpeg precisa incluir `libsoxr` ou trocar o filtro e recaracterizar (achado A1).
 
-As fases seguintes são requisitos planejados.
+**Evidência da fase 2, parte 1 (lógica temporal pura):**
+
+| Item | Resultado |
+|---|---|
+| Módulo nativo | `core/src/temporal.cpp`: gramática de pontos forçados, filtros de duração mínima e diferença máxima, segmentos e CSV. ABI C: `as_compute_segments`, `as_validate_anchors`, `as_parse_force_points`. CLI: `segments`, `validate-anchors`, `force-points` |
+| Testes unitários | `core/tests/temporal_tests.cpp`, executáveis sem FFmpeg (`AUDIOSWITCH_BUILD_TESTS=ON`), no workflow Windows |
+| Paridade da segmentação | 34 casos do baseline reproduzem o CSV do legado linha a linha, com as mesmas contagens de âncoras, segmentos e descartes. Inclui offset, deriva, corte, mínimo de segmento, ponto forçado somado, `--force_sync_only` e o bug do segmento de 0 s (política `legacy`) |
+| Gramática de pontos forçados | 331 entradas (fixas e aleatórias) com os mesmos pontos e as mesmas mensagens de aviso que `parse_force_sync_points` |
+| Correção por edição manual | No `sync_cut`, em que o legado não acha o corte e estica 12 s até o fim com fator 0,83, dois pontos manuais nas bordas do corte levam os 3 trechos fora dele ao fator 1. Ponto manual conflitante é bloqueado com os índices (`invalid_anchors`) |
+| Política `project` | Ponto manual tem prioridade; candidato automático conflitante vira rejeição `conflicts_with_manual` e o segmento de 0 s do legado não ocorre. É diferença deliberada do legado, com teste próprio |
+
+**Evidência da fase 2, parte 2 (matching visual nativo):**
+
+| Item | Resultado |
+|---|---|
+| Módulo nativo | `core/src/scene.cpp` (grafo libavfilter `buffer → select(scene) → format` com scaler `bicubic` e encoder PNG do FFmpeg), `core/src/visual.cpp` (redimensionamento `INTER_AREA`, `matchTemplate`, pHash com reamostragem LANCZOS do Pillow e DCT, anchor-and-follow, modo preciso, filtro de similaridade com a semântica do dicionário Python, filtro temporal). ABI C: `as_find_anchors`, `as_scene_frames`. CLI: `find-anchors`, `scene-frames` |
+| Dependências | FFmpeg com `avfilter`/`swscale`/encoder PNG, OpenCV 5.1.0 podado e zlib-ng estáticos (`scripts/build-*.sh`, `docs/NATIVE_SOURCES.md`). Os checks de importação estática do binário continuam passando |
+| Paridade de quadros | `tests/characterization/visual_parity.py`: em 4 vídeos, 2 limiares de cena, `--match_keep_aspect` e um vídeo de 10 bits, a quantidade de cenas, os tempos, o cinza 640×360 (CRC-32) e o pHash são idênticos ao oráculo |
+| Paridade de âncoras | 36 casos do baseline (incluindo `sync_precise`, `sync_keep_aspect`, `sync_similarity_off`, `sync_scene_threshold`, pontos forçados) produzem as mesmas âncoras do estágio visual do oráculo, e 34 CSVs de segmentos saem iguais ao baseline |
+| Condição da paridade | O oráculo roda com `-cpuflags 0`. O swscale com SIMD arredonda o RGB de forma diferente por CPU, e os goldens foram gerados com SIMD. O nativo é determinístico e igual ao caminho em C. Por isso as âncoras gravadas nos goldens divergem em detalhe (ex.: `sync_offset` 23 → 22 âncoras), mas a decisão final (CSV) coincide (achados T16 e T17) |
+| Limites conhecidos | Tamanho do PNG (desempate do filtro de similaridade) difere até ~8% do oráculo, que usa zlib-ng de revisão mais nova. Quadros do estrangeiro no matching por cena ficam em memória (o legado usa cache LRU em disco). `argsort` do numpy não é estável, e o nativo usa ordenação estável em empates exatos de distância. Não replica a regra de `-fps_mode vfr` que descarta quadros com tempo repetido |
+| Amostragem uniforme | `core/src/grab.cpp` (seek `-ss`, `ts_offset`, `trim=starti=0`, scale+pad 854×480) e `core/src/uniform.cpp` (gate de qualidade, recorte central, interpolação por partes, 5 candidatos, ±45 s, piso monotônico). ABI: `as_grab_frame`, `as_uniform_samples`; `as_find_anchors` encadeia o estágio quando `uniformInterval > 0`. CLI: `grab-frame`, `uniform-samples` |
+| Paridade uniforme | `visual_parity.py --uniform-only`: os 3 casos `uniform_10s`, `uniform_aspect` e `uniform_cut` produzem as mesmas âncoras do oráculo com `-cpuflags 0` (tempos a 1 ns) e os 3 CSVs de segmentos coincidem com o baseline. 10 grabs isolados (scale+pad) têm o mesmo CRC-32 do cinza |
+| Limites de áudio 8 kHz | O estágio uniforme do legado extrai WAV a 8 kHz mono (soxr) só para interpolar. Esses limites estão em `audio_bounds.json` (`quick`); a segmentação continua usando os 48 kHz (achado T19) |
+| Flags de aspecto | `--uniform_ref_aspect_ratio` / `--uniform_foreign_aspect_ratio` não mudam o filtro: o legado sempre faz scale+pad para 854×480. O caso `uniform_aspect` só altera recorte, limiar e gate de qualidade (achado T20) |
+
+O gate da fase 2 está fechado: matching por cena, amostragem uniforme e correção por edição manual têm paridade com o baseline.
+
+**Casca da fase 6 (6a · UI sem o motor):** as telas da spec 11 estão no desktop. O probe, o rascunho e o pareamento SxxExx são reais. Analisar, enfileirar, pausar, player e revisão chamam comandos já nomeados e recebem `not_implemented`. Isto **não** fecha o gate da fase 6.
+
+| Item | Resultado |
+|---|---|
+| Navegação | Sidebar com Novo trabalho, Fila, Projetos, Histórico, Diagnóstico, Configurações e Licenças; pt/en no primeiro uso; modo simples/pro conserva o rascunho |
+| Assistente | Arquivos (ref/estrangeiro/legenda ou lote), faixas com probe, saída/opções (essenciais no simples, grupos da CLI no profissional), revisão com o primeiro erro em foco |
+| Local | `JobConfig` schemaVersion 1, projetos e rascunhos em `localStorage`, export/import JSON, colisão de destino, reordenar fila com Alt+↑/↓ |
+| Stub | `start_job`, `pause_job`, `resume_job`, `cancel_job`, `retry_job`, `approve_review`, `recalculate_review`, `generate_preview` devolvem `{ok:false, error:{code:"not_implemented"}}` |
+| Fora desta casca | Player com proxy, âncoras reais, SQLite, render e o gate “dois idiomas e fluxos completos” |
+
+As fases 3–5 e a ligação da UI ao motor (6b) continuam planejadas.

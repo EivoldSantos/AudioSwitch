@@ -1,0 +1,199 @@
+{
+  "files": {
+    "foreign_cut.mkv": {
+      "1": {
+        "-30": {
+          "end": 41.999833333333335,
+          "endSample": 2015992,
+          "start": 2.0001875,
+          "startSample": 96009
+        },
+        "-40": {
+          "end": 41.99995833333333,
+          "endSample": 2015998,
+          "start": 2.0000625,
+          "startSample": 96003
+        }
+      }
+    },
+    "foreign_drift.mkv": {
+      "1": {
+        "-30": {
+          "end": 48.96658333333333,
+          "endSample": 2350396,
+          "start": 2.4886458333333334,
+          "startSample": 119455
+        },
+        "-40": {
+          "end": 48.96670833333334,
+          "endSample": 2350402,
+          "start": 2.4884791666666666,
+          "startSample": 119447
+        }
+      }
+    },
+    "foreign_offset.mkv": {
+      "1": {
+        "-30": {
+          "end": 48.999833333333335,
+          "endSample": 2351992,
+          "start": 3.0001875,
+          "startSample": 144009
+        },
+        "-40": {
+          "end": 48.99995833333333,
+          "endSample": 2351998,
+          "start": 3.0000625,
+          "startSample": 144003
+        }
+      },
+      "2": {
+        "-30": {
+          "end": 48.99979166666667,
+          "endSample": 2351990,
+          "start": 3.0002291666666667,
+          "startSample": 144011
+        },
+        "-40": {
+          "end": 48.9999375,
+          "endSample": 2351997,
+          "start": 3.0000833333333334,
+          "startSample": 144004
+        }
+      }
+    },
+    "ref.mkv": {
+      "1": {
+        "-30": {
+          "end": 46.999875,
+          "endSample": 2255994,
+          "start": 1.0001458333333333,
+          "startSample": 48007
+        },
+        "-40": {
+          "end": 46.99997916666667,
+          "endSample": 2255999,
+          "start": 1.0000416666666667,
+          "startSample": 48002
+        }
+      }
+    },
+    "ref_plain.mkv": {
+      "1": {
+        "-30": {
+          "end": 46.999875,
+          "endSample": 2255994,
+          "start": 1.0001458333333333,
+          "startSample": 48007
+        },
+        "-40": {
+          "end": 46.99997916666667,
+          "endSample": 2255999,
+          "start": 1.0000416666666667,
+          "startSample": 48002
+        }
+      }
+    }
+  },
+  "quick": {
+    "channels": 1,
+    "files": {
+      "foreign_cut.mkv": {
+        "1": {
+          "-30": {
+            "end": 41.999875,
+            "endSample": 335999,
+            "start": 2.00025,
+            "startSample": 16002
+          },
+          "-40": {
+            "end": 42.0,
+            "endSample": 336000,
+            "start": 2.000125,
+            "startSample": 16001
+          }
+        }
+      },
+      "foreign_drift.mkv": {
+        "1": {
+          "-30": {
+            "end": 48.966625,
+            "endSample": 391733,
+            "start": 2.48875,
+            "startSample": 19910
+          },
+          "-40": {
+            "end": 48.96675,
+            "endSample": 391734,
+            "start": 2.4885,
+            "startSample": 19908
+          }
+        }
+      },
+      "foreign_offset.mkv": {
+        "1": {
+          "-30": {
+            "end": 48.999875,
+            "endSample": 391999,
+            "start": 3.00025,
+            "startSample": 24002
+          },
+          "-40": {
+            "end": 49.0,
+            "endSample": 392000,
+            "start": 3.000125,
+            "startSample": 24001
+          }
+        },
+        "2": {
+          "-30": {
+            "end": 48.999875,
+            "endSample": 391999,
+            "start": 3.00025,
+            "startSample": 24002
+          },
+          "-40": {
+            "end": 49.0,
+            "endSample": 392000,
+            "start": 3.000125,
+            "startSample": 24001
+          }
+        }
+      },
+      "ref.mkv": {
+        "1": {
+          "-30": {
+            "end": 46.999875,
+            "endSample": 375999,
+            "start": 1.00025,
+            "startSample": 8002
+          },
+          "-40": {
+            "end": 47.0,
+            "endSample": 376000,
+            "start": 1.000125,
+            "startSample": 8001
+          }
+        }
+      },
+      "ref_plain.mkv": {
+        "1": {
+          "-30": {
+            "end": 46.999875,
+            "endSample": 375999,
+            "start": 1.00025,
+            "startSample": 8002
+          },
+          "-40": {
+            "end": 47.0,
+            "endSample": 376000,
+            "start": 1.000125,
+            "startSample": 8001
+          }
+        }
+      }
+    },
+    "sampleRate": 8000
+  },
+  "sampleRate": 48000
+}
