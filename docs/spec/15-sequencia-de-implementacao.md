@@ -13,9 +13,9 @@
 
 ## Decisões a fechar por evidência
 
-- **FFmpeg:** matriz de codecs/contêineres liberados e configuração real das libs após migrar o mux (fase 4). A fase 3 já habilitou `atempo`/`atrim`, encoder `pcm_s16le` e muxers `wav`/`srt`/`ass`/`sup`.
+- **FFmpeg:** **fechado na fase 4.** Muxers `matroska`/`mp4`/`ipod`/`ac3`/`wav`/`srt`/`ass`/`sup`, encoders `aac`/`ac3`/`pcm_s16le`/`png`. Sem `libsoxr`. `scripts/build-ffmpeg.sh` recompila `libavfilter`/`libavcodec`/`libavformat` quando as listas mudam.
 - **Resample:** **fechado na fase 3.** O nativo usa `libswresample` (sem `libsoxr`). Limites de silêncio batem com o golden soxr quando o WAV vem do oráculo; a duração do WAV sincronizado coincide com a medida do oráculo (achado A1).
-- **Matroska:** dependências mínimas, como remover saída fatal e quais caminhos são reentrantes. Se os testes falharem, mantenha a execução Matroska serializada e corrija a integração antes do release.
+- **Matroska:** **fechado na fase 4.** O mux é libavformat no processo (sem `mkvmerge.exe` e sem Qt). Erros viram envelope JSON; a seção é serializada por mutex. Anexos, capítulos e flags sobrevivem ao teste de reentrância. UIDs/tags do mkvmerge não são reproduzidos.
 - **Paridade:** comportamento de intervalos uniformes, seleção automática e limiares nas bordas; registre a saída observada antes de migrar.
 - **Preview:** codec/contêiner de proxy, papel do WebView2 e orçamento de disco, validados no mesmo Windows alvo.
 - **Portátil:** aceite em Windows com WebView2 disponível. Para uma máquina sem WebView2, documente o instalador offline como caminho suportado.
@@ -95,6 +95,23 @@ O gate da fase 2 está fechado: matching por cena, amostragem uniforme e correç
 
 O gate da fase 3 está fechado: arquivos separados de áudio e legenda têm duração, mapeamento, idiomas e formatos corretos.
 
+**Evidência da fase 4 (saída: mux, metadados, commit atômico):**
+
+| Item | Resultado |
+|---|---|
+| Módulo nativo | `core/src/commit.cpp` (staging no mesmo volume, `MoveFileEx` com colisão/`overwrite`, destino bloqueado), `mux.cpp` (encode AAC/AC3, remux libavformat, capítulos, anexos com SHA-256, `cleanTrackNames`, extração pós-mux). ABI: `as_mux`, `as_publish`, `as_extract_synced`. CLI: `mux`, `publish`, `extract-synced` |
+| FFmpeg | Muxers `matroska`/`mp4`/`ipod`/`ac3`; encoders `aac`/`ac3`; BSF `aac_adtstoasc`. Rota única in-process (`route: libavformat`). Sem spawn de `mkvmerge.exe`/`ffmpeg.exe` |
+| Testes unitários | `audioswitch_mux_tests`: publicação nova, colisão sem autorização (destino intacto), replace autorizado, staging ausente |
+| Paridade | `mux_parity.py`: prefixo copiado da ref (h264+aac eng), faixa `por` aac/ac3/`pcm_s16le`, 4 capítulos com títulos, anexo `attachment.ttf` com o mesmo SHA-256 do golden `sync_offset`, títulos originais preservados, `cleanTrackNames` zera títulos |
+| Reentrância | `verifyReentrancy` muxa duas vezes no mesmo processo (mutex); inventários iguais |
+| Falha recuperável | WAV ausente devolve `encode_failed`/`mux_failed` e o mux seguinte no mesmo CLI conclui |
+| Commit | Destino existente sem `overwrite` → `output_exists`; com `overwrite` substitui. Staging `*.as-tmp.mkv` no mesmo diretório |
+| Contêiner incompatível | MP4 + SRT → `incompatible_container` (S3), sem abortar o processo |
+| Extração | `extract-synced` grava o sidecar da faixa injetada (`*.por.m4a`) |
+| Link estático | CLI continua importando só `KERNEL32`, `ntdll`, `bcrypt` e `api-ms-win-core-synch` |
+
+O gate da fase 4 está fechado: preservação (capítulos, anexo, ordem, idiomas), falha recuperável em processo e commit seguro. O código do mkvmerge (Qt) não foi ligado; a rota Matroska é o muxer do libavformat, que neste baseline **preserva o anexo** (o fallback FFmpeg do oráculo falha, S2).
+
 **Casca da fase 6 (6a · UI sem o motor):** as telas da spec 11 estão no desktop. O probe, o rascunho e o pareamento SxxExx são reais. Analisar, enfileirar, pausar, player e revisão chamam comandos já nomeados e recebem `not_implemented`. Isto **não** fecha o gate da fase 6.
 
 | Item | Resultado |
@@ -105,4 +122,4 @@ O gate da fase 3 está fechado: arquivos separados de áudio e legenda têm dura
 | Stub | `start_job`, `pause_job`, `resume_job`, `cancel_job`, `retry_job`, `approve_review`, `recalculate_review`, `generate_preview` devolvem `{ok:false, error:{code:"not_implemented"}}` |
 | Fora desta casca | Player com proxy, âncoras reais, SQLite, render e o gate “dois idiomas e fluxos completos” |
 
-As fases 4–5 e a ligação da UI ao motor (6b) continuam planejadas.
+A fase 5 e a ligação da UI ao motor (6b) continuam planejadas.
