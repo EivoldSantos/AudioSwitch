@@ -1,0 +1,214 @@
+// Testes de JobConfig, pareamento SxxExx, cache JSON e recuperacao SQLite. Sem FFmpeg.
+// A paridade de lote/CLI contra o AVSync_batch.py esta em tests/characterization/jobs_parity.py.
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "cache.hpp"
+#include "config.hpp"
+#include "pairing.hpp"
+#include "store.hpp"
+
+namespace fs = std::filesystem;
+namespace pairing = audioswitch::pairing;
+namespace store = audioswitch::store;
+namespace cache = audioswitch::cache;
+using audioswitch::job_config_from_json;
+using audioswitch::job_config_to_json;
+using audioswitch::json;
+
+static int failures = 0;
+
+#define CHECK(condition)                                                              \
+    do {                                                                              \
+        if (!(condition)) {                                                           \
+            std::printf("FALHOU %s:%d: %s\n", __FILE__, __LINE__, #condition);        \
+            ++failures;                                                               \
+        }                                                                             \
+    } while (0)
+
+static std::string write_file(const fs::path &path, const std::string &contents) {
+    fs::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary);
+    out << contents;
+    return path.string();
+}
+
+static std::vector<std::string> ids_of(const pairing::ScanResult &scan) {
+    std::vector<std::string> ids;
+    for (const auto &item : scan.pairs) ids.push_back(item.id);
+    return ids;
+}
+
+static void test_config_roundtrip() {
+    json raw = {{"schemaVersion", 1},
+                {"kind", "batch"},
+                {"refDir", "r"},
+                {"foreignDir", "f"},
+                {"outputDir", "o"},
+                {"refLang", "eng"},
+                {"foreignLang", "por"},
+                {"foreignTracks", "all"},
+                {"sceneThreshold", 0.3},
+                {"useCache", false},
+                {"overwrite", true}};
+    auto config = job_config_from_json(raw);
+    CHECK(config.kind == "batch");
+    CHECK(config.ref_dir == "r");
+    CHECK(config.foreign_lang == "por");
+    CHECK(config.foreign_tracks == "all");
+    CHECK(config.scene_threshold == 0.3);
+    CHECK(!config.use_cache);
+    CHECK(config.overwrite);
+    auto back = job_config_from_json(job_config_to_json(config));
+    CHECK(back.ref_lang == "eng");
+    CHECK(back.mux_codec == "aac");
+}
+
+static void test_pairing_goldens() {
+    auto basic = pairing::scan_names({"Show.S01E01.mkv", "Show.S01E02.mkv"},
+                                     {"dub_s01e01_x.mkv", "Dub.S01E02.1080p.mp4"});
+    CHECK(basic.ok);
+    CHECK(ids_of(basic) == std::vector<std::string>({"S01E01", "S01E02"}));
+    CHECK(basic.pairs[0].ref == "Show.S01E01.mkv");
+    CHECK(basic.pairs[0].foreign == "dub_s01e01_x.mkv");
+    CHECK(basic.pairs[0].output == "Show.S01E01.mkv");
+
+    auto formats = pairing::scan_names({"A.S1E1.mkv", "A.s01e02.mkv", "A.S01E03.S01E04.mkv"},
+                                       {"B.S1E1.mkv", "B.S01E02.mkv", "B.S01E03.mkv", "B.S01E04.mkv"});
+    CHECK(formats.ok);
+    CHECK(ids_of(formats) == std::vector<std::string>({"S01E02", "S01E03"}));
+    CHECK(formats.pairs[1].output == "A.S01E03.S01E04.mkv");
+    CHECK(formats.ignored_ref == std::vector<std::string>({"A.S1E1.mkv"}));
+    CHECK(formats.unmatched_foreign == std::vector<std::string>({"S01E04"}));
+
+    auto unmatched = pairing::scan_names({"A.S01E01.mkv", "A.S01E02.mkv", "A.S01E03.mkv"},
+                                         {"B.S01E02.mkv", "B.S01E04.mkv"});
+    CHECK(unmatched.ok);
+    CHECK(ids_of(unmatched) == std::vector<std::string>({"S01E02"}));
+    CHECK(unmatched.unmatched_ref == std::vector<std::string>({"S01E01", "S01E03"}));
+    CHECK(unmatched.unmatched_foreign == std::vector<std::string>({"S01E04"}));
+
+    auto ignored = pairing::scan_names({"filme.mkv", "A.S01E01.mkv"}, {"extra.mkv", "B.S01E01.mkv"});
+    CHECK(ignored.ok);
+    CHECK(ignored.ignored_ref.size() == 1);
+    CHECK(ignored.ignored_foreign.size() == 1);
+
+    CHECK(pairing::is_video_name("A.S01E01.MKV"));
+    CHECK(!pairing::is_video_name("A.S01E02.txt"));
+    CHECK(!pairing::is_video_name("A.S01E03.srt"));
+
+    auto dup_ref = pairing::scan_names({"A.S01E01.mkv", "B.S01E01.avi"}, {"C.S01E01.mkv"});
+    CHECK(!dup_ref.ok);
+    CHECK(dup_ref.error_code == "duplicate_reference");
+    auto dup_foreign = pairing::scan_names({"A.S01E01.mkv"}, {"C.S01E01.mkv", "D.S01E01.mp4"});
+    CHECK(!dup_foreign.ok);
+    CHECK(dup_foreign.error_code == "duplicate_foreign");
+}
+
+static void test_pairing_directories() {
+    const fs::path root = fs::temp_directory_path() / "audioswitch_jobs_pair";
+    fs::remove_all(root);
+    const fs::path ref = root / "ref";
+    const fs::path foreign = root / "foreign";
+    fs::create_directories(ref);
+    fs::create_directories(foreign);
+    write_file(ref / "Show.S01E01.mkv", "x");
+    write_file(ref / "Show.S01E02.mkv", "x");
+    write_file(foreign / "dub_s01e01_x.mkv", "x");
+    write_file(foreign / "Dub.S01E02.1080p.mp4", "x");
+    write_file(ref / "leiame.txt", "x");
+    auto scan = pairing::scan_directories(ref.string(), foreign.string());
+    CHECK(scan.ok);
+    CHECK(scan.pairs.size() == 2);
+    CHECK(scan.pairs[0].id == "S01E01");
+    fs::remove_all(root);
+}
+
+static void test_cache_roundtrip() {
+    const fs::path root = fs::temp_directory_path() / "audioswitch_jobs_cache";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const auto ref = write_file(root / "ref.bin", "abc");
+    const auto foreign = write_file(root / "foreign.bin", "xyz");
+    CHECK(cache::file_sha256(ref) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    audioswitch::JobConfig config;
+    config.ref = ref;
+    config.foreign = foreign;
+    config.output = (root / "out.mkv").string();
+    json anchors = json::array({{{"ref", 1.0}, {"foreign", 2.0}, {"origin", "visual"}}});
+    std::string error;
+    CHECK(cache::save_anchors(config, anchors, error));
+    auto hit = cache::load_anchors(config);
+    CHECK(hit.hit);
+    CHECK(hit.anchors.size() == 1);
+    CHECK(hit.anchors[0]["ref"] == 1.0);
+
+    write_file(root / "ref.bin", "abcd");
+    auto miss = cache::load_anchors(config);
+    CHECK(!miss.hit);
+
+    config.use_cache = false;
+    write_file(root / "ref.bin", "abc");
+    auto disabled = cache::load_anchors(config);
+    CHECK(!disabled.hit);
+    fs::remove_all(root);
+}
+
+static void test_store_recover() {
+    const fs::path root = fs::temp_directory_path() / "audioswitch_jobs_store";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const auto db = (root / "jobs.db").string();
+    const auto published = write_file(root / "done.mkv", "saida");
+    const auto missing = (root / "missing.mkv").string();
+
+    auto opened = store::open(db);
+    CHECK(opened.ok);
+    store::JobRow flying;
+    flying.id = "lost";
+    flying.status = "rendering";
+    flying.stage = "audio";
+    flying.config = "{}";
+    flying.output = missing;
+    std::string error;
+    CHECK(store::upsert(flying, error));
+    store::JobRow done;
+    done.id = "kept";
+    done.status = "publishing";
+    done.stage = "mux";
+    done.config = "{}";
+    done.output = published;
+    CHECK(store::upsert(done, error));
+    store::close();
+
+    auto recovered = store::open(db);
+    CHECK(recovered.ok);
+    CHECK(recovered.recovered.size() == 2);
+    store::JobRow lost;
+    CHECK(store::load("lost", lost));
+    CHECK(lost.status == "interrupted");
+    store::JobRow kept;
+    CHECK(store::load("kept", kept));
+    CHECK(kept.status == "completed");
+    store::close();
+    fs::remove_all(root);
+}
+
+int main() {
+    test_config_roundtrip();
+    test_pairing_goldens();
+    test_pairing_directories();
+    test_cache_roundtrip();
+    test_store_recover();
+    if (failures) {
+        std::printf("%d verificacao(oes) falharam\n", failures);
+        return 1;
+    }
+    std::printf("jobs: todas as verificacoes passaram\n");
+    return 0;
+}

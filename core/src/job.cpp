@@ -1,0 +1,498 @@
+#include "job.hpp"
+
+#include "audio.hpp"
+#include "cache.hpp"
+#include "commit.hpp"
+#include "mux.hpp"
+#include "pairing.hpp"
+#include "probe.hpp"
+#include "store.hpp"
+#include "temporal.hpp"
+#include "tracks.hpp"
+#include "visual.hpp"
+#include "wav.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cwctype>
+#include <fstream>
+#include <optional>
+#include <sstream>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+namespace audioswitch::job {
+namespace {
+
+using audioswitch::failure;
+
+std::string make_id(const JobConfig &config) {
+    if (!config.job_id.empty()) return config.job_id;
+    const auto slash = config.output.find_last_of("\\/");
+    auto name = slash == std::string::npos ? config.output : config.output.substr(slash + 1);
+    const auto dot = name.find_last_of('.');
+    if (dot != std::string::npos) name = name.substr(0, dot);
+    if (name.empty()) name = "job";
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::system_clock::now().time_since_epoch())
+                         .count();
+    return name + "-" + std::to_string(now);
+}
+
+std::string join(const std::string &dir, const std::string &name) {
+    if (dir.empty()) return name;
+    const char last = dir.back();
+    if (last == '\\' || last == '/') return dir + name;
+    return dir + "\\" + name;
+}
+
+std::string work_path(const JobConfig &config, const std::string &id) {
+    if (!config.work_dir.empty()) return join(config.work_dir, id);
+    const auto slash = config.output.find_last_of("\\/");
+    const auto dir = slash == std::string::npos ? std::string(".") : config.output.substr(0, slash);
+    return join(join(dir, ".audioswitch-work"), id);
+}
+
+std::wstring wide_path(const std::string &path) {
+#ifdef _WIN32
+    int count = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wide(count > 1 ? static_cast<size_t>(count - 1) : 0, L'\0');
+    if (count > 1) MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide.data(), count);
+    return wide;
+#else
+    (void)path;
+    return {};
+#endif
+}
+
+bool ensure_dirs(const std::string &path) {
+#ifdef _WIN32
+    std::wstring wide = wide_path(path);
+    if (wide.empty()) return false;
+    for (size_t i = 0; i < wide.size(); ++i) {
+        if ((wide[i] == L'\\' || wide[i] == L'/') && i > 0) {
+            if (i == 2 && std::iswalpha(wide[0]) && wide[1] == L':') continue;
+            const wchar_t saved = wide[i];
+            wide[i] = 0;
+            CreateDirectoryW(wide.c_str(), nullptr);
+            wide[i] = saved;
+        }
+    }
+    return CreateDirectoryW(wide.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
+#else
+    (void)path;
+    return true;
+#endif
+}
+
+std::optional<int> parse_index(const std::string &text) {
+    if (text.empty()) return std::nullopt;
+    try {
+        return std::stoi(text);
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
+tracks::Stream stream_from_json(const json &item) {
+    tracks::Stream stream;
+    stream.index = item.value("index", -1);
+    stream.type = item.value("type", std::string());
+    stream.codec = item.value("codec", std::string());
+    if (item.contains("language") && item["language"].is_string()) stream.language = item["language"].get<std::string>();
+    if (item.contains("title") && item["title"].is_string()) stream.title = item["title"].get<std::string>();
+    return stream;
+}
+
+std::string csv_text(const std::vector<temporal::Segment> &segments) {
+    std::string text =
+        "Segment,Ref Start Time,Ref End Time,Foreign Start Time,Foreign End Time,"
+        "Ref Duration (s),Foreign Duration (s),Duration Diff (%),Initial Speed Factor\n";
+    auto fixed = [](double value, int digits) {
+        char buffer[64];
+        std::snprintf(buffer, sizeof(buffer), "%.*f", digits, value);
+        return std::string(buffer);
+    };
+    for (const auto &s : segments) {
+        text += std::to_string(s.index) + "," + temporal::format_time(s.ref_start) + "," +
+                temporal::format_time(s.ref_end) + "," + temporal::format_time(s.foreign_start) + "," +
+                temporal::format_time(s.foreign_end) + "," + fixed(s.ref_duration, 3) + "," +
+                fixed(s.foreign_duration, 3) + "," +
+                (s.diff_percent ? fixed(*s.diff_percent, 2) : std::string("N/A")) + "," + fixed(s.speed_factor, 5) +
+                "\n";
+    }
+    return text;
+}
+
+void save_row(const std::string &id, const std::string &status, const std::string &stage, const JobConfig &config,
+              const json &checkpoint, const std::string &error) {
+    if (config.db_path.empty()) return;
+    store::JobRow row;
+    row.id = id;
+    row.status = status;
+    row.stage = stage;
+    row.config = job_config_to_json(config).dump();
+    row.checkpoint = checkpoint.dump();
+    row.output = config.output;
+    row.error = error;
+    std::string ignored;
+    store::upsert(row, ignored);
+}
+
+json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio, json &stats) {
+    visual::SceneRequest ref_request;
+    visual::SceneRequest foreign_request;
+    visual::MatchOptions options;
+    ref_request.path = config.ref;
+    foreign_request.path = config.foreign;
+    ref_request.threshold = foreign_request.threshold = config.scene_threshold;
+    options.match_threshold = config.match_threshold;
+    options.similarity_threshold = config.similarity_threshold;
+    options.precise = config.precise;
+    options.keep_aspect = config.keep_aspect;
+    ref_request.keep_aspect = foreign_request.keep_aspect = options.keep_aspect;
+    ref_request.with_detail = options.similarity_threshold >= 0;
+    auto ref = visual::extract_scene_frames(ref_request);
+    if (!ref.error.empty()) return failure("extract_failed", ref.error);
+    auto foreign = visual::extract_scene_frames(foreign_request);
+    if (!foreign.error.empty()) return failure("extract_failed", foreign.error);
+    options.ref_duration = ref.duration;
+    auto matched = visual::find_anchors(ref.frames, foreign.frames, options);
+    stats = {{"refFrames", matched.stats.ref_frames},
+             {"foreignFrames", matched.stats.foreign_frames},
+             {"afterTemporal", matched.stats.after_temporal}};
+    json anchors = json::array();
+    auto push = [&](double ref_t, double foreign_t, const std::string &origin, const std::string &rf,
+                    const std::string &ff, double score) {
+        anchors.push_back({{"ref", ref_t},
+                           {"foreign", foreign_t},
+                           {"origin", origin},
+                           {"refFrame", rf},
+                           {"foreignFrame", ff},
+                           {"score", score}});
+    };
+    if (!config.force_sync_only) {
+        if (!matched.error.empty() && config.force_sync_points.empty() && config.uniform_interval <= 0) {
+            return failure("no_anchors", matched.error);
+        }
+        for (const auto &pair : matched.pairs) {
+            char rf[32], ff[32];
+            std::snprintf(rf, sizeof(rf), "frame_%06d.png", pair.ref_number);
+            std::snprintf(ff, sizeof(ff), "frame_%06d.png", pair.foreign_number);
+            push(pair.ref_time, pair.foreign_time, "visual", rf, ff, pair.score);
+        }
+    }
+    if (config.uniform_interval > 0) {
+        visual::UniformOptions uniform;
+        uniform.interval = config.uniform_interval;
+        uniform.match_threshold = config.uniform_match_threshold;
+        uniform.crop_center = config.uniform_crop_center;
+        uniform.min_variance = config.uniform_min_variance;
+        uniform.min_laplacian = config.uniform_min_blur;
+        uniform.min_edge_pixels = config.uniform_min_edges;
+        visual::AudioBounds bounds;
+        bounds.ref_start = audio.ref_start;
+        bounds.ref_end = audio.ref_end;
+        bounds.foreign_start = audio.foreign_start;
+        bounds.foreign_end = audio.foreign_end;
+        std::vector<std::pair<double, double>> existing;
+        for (const auto &item : anchors) existing.emplace_back(item["ref"].get<double>(), item["foreign"].get<double>());
+        auto sampled = visual::sample_uniform(config.ref, config.foreign, existing, bounds, uniform);
+        if (!sampled.error.empty()) return failure("extract_failed", sampled.error);
+        for (const auto &pair : sampled.pairs) {
+            push(pair.ref_time, pair.foreign_time, "visual", pair.ref_name, pair.foreign_name, pair.score);
+        }
+    }
+    return {{"ok", true}, {"anchors", std::move(anchors)}};
+}
+
+}  // namespace
+
+json run_job(JobConfig config) {
+    const std::string id = make_id(config);
+    config.job_id = id;
+    json checkpoint = json::object();
+    auto fail = [&](const char *code, const std::string &message, const char *stage) {
+        save_row(id, "failed", stage, config, checkpoint, message);
+        return failure(code, message);
+    };
+    if (!config.db_path.empty()) {
+        auto opened = store::open(config.db_path);
+        if (!opened.ok) return failure("store_failed", opened.error);
+    }
+    if (config.ref.empty() || config.foreign.empty() || config.output.empty()) {
+        return fail("invalid_request", "Reference, foreign and output paths are required", "prepare");
+    }
+    if (mux::file_exists(config.output) && !config.overwrite) {
+        save_row(id, "skipped", "prepare", config, checkpoint, "Output already exists");
+        return {{"schemaVersion", 1},
+                {"ok", true},
+                {"id", id},
+                {"status", "skipped"},
+                {"output", config.output}};
+    }
+    save_row(id, "analyzing", "prepare", config, checkpoint, {});
+    const json ref_probe = probe_media(config.ref);
+    const json foreign_probe = probe_media(config.foreign);
+    if (ref_probe["ok"] != true) return fail("probe_failed", "Cannot probe reference", "probe");
+    if (foreign_probe["ok"] != true) return fail("probe_failed", "Cannot probe foreign", "probe");
+
+    tracks::SelectRequest select;
+    for (const auto &item : foreign_probe["streams"]) select.streams.push_back(stream_from_json(item));
+    select.foreign_tracks = config.foreign_tracks;
+    select.ref_lang = config.ref_lang;
+    select.foreign_lang = config.foreign_lang;
+    select.ref_stream_index = parse_index(config.ref_stream_idx);
+    select.foreign_stream_index = parse_index(config.foreign_stream_idx);
+    // Indices da referencia vivem no probe da referencia.
+    tracks::SelectRequest ref_select = select;
+    ref_select.streams.clear();
+    for (const auto &item : ref_probe["streams"]) ref_select.streams.push_back(stream_from_json(item));
+    auto ref_chosen = tracks::select_tracks(ref_select);
+    auto foreign_chosen = tracks::select_tracks(select);
+    if (!foreign_chosen.ok) return fail(foreign_chosen.error_code.c_str(), foreign_chosen.error_message, "tracks");
+    const int ref_index = ref_chosen.ref_index.value_or(ref_chosen.foreign_index.value_or(-1));
+    if (ref_index < 0) return fail("no_ref_audio", "Reference audio track was not found", "tracks");
+    if (foreign_chosen.tracks.empty()) return fail("no_foreign_audio", "No foreign audio tracks selected", "tracks");
+
+    const std::string work = work_path(config, id);
+    ensure_dirs(work);
+
+    const std::string ref_wav = join(work, "ref.wav");
+    auto extracted_ref = audio::extract_audio({config.ref, ref_index, audio::kDefaultRate, audio::kDefaultChannels, ref_wav});
+    if (!extracted_ref.ok) return fail("extract_failed", extracted_ref.error, "audio");
+    const auto ref_bounds = audio::audio_bounds_file(ref_wav, config.db_threshold);
+    if (!ref_bounds.found) return fail("bounds_failed", "Reference audio bounds not found", "audio");
+
+    std::vector<std::pair<tracks::Selected, std::string>> foreign_wavs;
+    temporal::AudioBounds audio_bounds;
+    audio_bounds.ref_start = ref_bounds.start;
+    audio_bounds.ref_end = ref_bounds.end;
+    int track_n = 0;
+    for (const auto &track : foreign_chosen.tracks) {
+        const std::string wav = join(work, "foreign-" + std::to_string(track_n++) + ".wav");
+        auto extracted = audio::extract_audio(
+            {config.foreign, track.stream_index, audio::kDefaultRate, audio::kDefaultChannels, wav});
+        if (!extracted.ok) return fail("extract_failed", extracted.error, "audio");
+        const auto bounds = audio::audio_bounds_file(wav, config.db_threshold);
+        if (!bounds.found) return fail("bounds_failed", "Foreign audio bounds not found", "audio");
+        if (foreign_wavs.empty()) {
+            audio_bounds.foreign_start = bounds.start;
+            audio_bounds.foreign_end = bounds.end;
+        }
+        foreign_wavs.emplace_back(track, wav);
+    }
+
+    json anchors = json::array();
+    json stats;
+    auto cached = cache::load_anchors(config);
+    if (cached.hit && !config.force_sync_only) {
+        anchors = cached.anchors;
+        checkpoint["cache"] = "hit";
+    } else {
+        auto found = visual_anchors(config, audio_bounds, stats);
+        if (found["ok"] != true) return fail(found["error"]["code"].get<std::string>().c_str(),
+                                             found["error"]["message"].get<std::string>(), "matching");
+        anchors = found["anchors"];
+        std::string cache_error;
+        cache::save_anchors(config, anchors, cache_error);
+        checkpoint["cache"] = "miss";
+    }
+    if (!config.force_sync_points.empty()) {
+        auto forced = temporal::parse_force_points(config.force_sync_points);
+        int index = 1;
+        for (const auto &point : forced.points) {
+            char rf[40], ff[40];
+            std::snprintf(rf, sizeof(rf), "FORCED_SYNC_%03d_ref", index);
+            std::snprintf(ff, sizeof(ff), "FORCED_SYNC_%03d_foreign", index);
+            anchors.push_back({{"ref", point.first},
+                               {"foreign", point.second},
+                               {"origin", "manual"},
+                               {"refFrame", rf},
+                               {"foreignFrame", ff}});
+            ++index;
+        }
+    }
+
+    temporal::SegmentRequest segments;
+    segments.policy = temporal::Policy::Legacy;
+    segments.audio = audio_bounds;
+    segments.min_segment_duration = config.min_segment_duration;
+    for (const auto &item : anchors) {
+        temporal::Anchor anchor;
+        anchor.ref = item["ref"].get<double>();
+        anchor.foreign = item["foreign"].get<double>();
+        const auto origin = item.value("origin", std::string("visual"));
+        anchor.origin = origin == "manual" ? temporal::Origin::Manual : temporal::Origin::Visual;
+        if (item.contains("refFrame") && item["refFrame"].is_string()) anchor.ref_frame = item["refFrame"].get<std::string>();
+        if (item.contains("foreignFrame") && item["foreignFrame"].is_string())
+            anchor.foreign_frame = item["foreignFrame"].get<std::string>();
+        segments.anchors.push_back(anchor);
+    }
+    auto segmented = temporal::compute_segments(segments);
+    if (!segmented.ok) return fail(segmented.error_code.c_str(), segmented.error_message, "segments");
+    checkpoint["anchors"] = anchors;
+    save_row(id, "analyzing", "matching", config, checkpoint, {});
+    if (config.pause_after == "matching") {
+        save_row(id, "paused", "matching", config, checkpoint, {});
+        return {{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"status", "paused"}, {"stage", "matching"}};
+    }
+
+    save_row(id, "rendering", "audio", config, checkpoint, {});
+    std::vector<mux::AddedTrack> synced_audio;
+    std::vector<std::pair<double, double>> times;
+    for (const auto &anchor : segmented.anchors) times.emplace_back(anchor.ref, anchor.foreign);
+    int out_n = 0;
+    for (const auto &item : foreign_wavs) {
+        const std::string synced = config.output_audio.empty() || out_n > 0
+                                       ? join(work, "synced-" + std::to_string(out_n) + ".wav")
+                                       : config.output_audio;
+        audio::SyncRequest sync;
+        sync.foreign_wav = item.second;
+        sync.output = synced;
+        sync.anchors = times;
+        sync.first_adjust_ms = config.first_segment_adjust;
+        sync.last_adjust_ms = config.last_segment_adjust;
+        auto result = audio::sync_audio(sync);
+        if (!result.ok) return fail("sync_failed", result.error, "audio");
+        mux::AddedTrack added;
+        added.path = synced;
+        added.language = item.first.language.empty() ? config.foreign_lang : item.first.language;
+        if (added.language.empty()) added.language = "und";
+        synced_audio.push_back(std::move(added));
+        ++out_n;
+    }
+
+    std::vector<mux::AddedTrack> subtitles;
+    if (!config.no_subtitles) {
+        audio::ExtractSubtitlesRequest request;
+        request.path = config.foreign;
+        request.output_dir = work;
+        request.anchors = times;
+        request.remap = true;
+        auto extracted = audio::extract_subtitles(request);
+        if (extracted.ok) {
+            for (const auto &file : extracted.files) {
+                mux::AddedTrack track;
+                track.path = file.path;
+                track.language = file.language.empty() ? config.foreign_lang : file.language;
+                if (track.language.empty()) track.language = "und";
+                subtitles.push_back(std::move(track));
+            }
+        }
+    }
+
+    save_row(id, "publishing", "mux", config, checkpoint, {});
+    mux::MuxRequest mux_request;
+    mux_request.reference = config.ref;
+    mux_request.output = config.output;
+    mux_request.audio = synced_audio;
+    mux_request.subtitles = subtitles;
+    mux_request.codec = config.mux_codec;
+    mux_request.bitrate = config.mux_bitrate;
+    mux_request.overwrite = config.overwrite || true;
+    mux_request.clean_track_names = config.clean_track_names;
+    auto muxed = mux::mux(mux_request);
+    if (!muxed.ok) return fail(muxed.error_code.c_str(), muxed.error, "mux");
+
+    if (config.extract_audio || config.extract_subtitles) {
+        mux::ExtractSyncedRequest extract;
+        extract.output_video = config.output;
+        extract.reference = config.ref;
+        extract.audio_count = config.extract_audio ? static_cast<int>(synced_audio.size()) : 0;
+        extract.subtitle_count = config.extract_subtitles ? static_cast<int>(subtitles.size()) : 0;
+        auto extracted = mux::extract_synced(extract);
+        if (!extracted.ok) return fail(extracted.error_code.c_str(), extracted.error, "extract");
+        if (config.delete_after_extract) mux::remove_file(config.output);
+    }
+    if (!config.output_csv.empty()) {
+        std::ofstream csv(config.output_csv, std::ios::binary);
+        csv << csv_text(segmented.segments);
+    }
+    save_row(id, "completed", "done", config, checkpoint, {});
+    return {{"schemaVersion", 1},
+            {"ok", true},
+            {"id", id},
+            {"status", "completed"},
+            {"output", config.output},
+            {"inventory", muxed.inventory},
+            {"trackCount", synced_audio.size()},
+            {"subtitleCount", subtitles.size()},
+            {"cache", checkpoint["cache"]}};
+}
+
+json scan_batch(const JobConfig &config) {
+    if (config.ref_dir.empty() || config.foreign_dir.empty()) {
+        return failure("invalid_request", "Batch requires refDir and foreignDir");
+    }
+#ifdef _WIN32
+    auto is_dir = [](const std::string &path) {
+        int count = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+        std::wstring wide(count > 1 ? static_cast<size_t>(count - 1) : 0, L'\0');
+        if (count > 1) MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wide.data(), count);
+        const DWORD attr = GetFileAttributesW(wide.c_str());
+        return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+    };
+#else
+    auto is_dir = [](const std::string &path) { return !path.empty(); };
+#endif
+    if (!is_dir(config.ref_dir)) return failure("missing_ref_dir", "Reference directory not found");
+    if (!is_dir(config.foreign_dir)) return failure("missing_foreign_dir", "Foreign directory not found");
+    auto scanned = pairing::scan_directories(config.ref_dir, config.foreign_dir);
+    if (!scanned.ok) return failure(scanned.error_code.c_str(), scanned.error);
+    json pairs = json::array();
+    for (const auto &item : scanned.pairs) {
+        pairs.push_back({{"id", item.id}, {"ref", item.ref}, {"foreign", item.foreign}, {"output", item.output}});
+    }
+    return {{"schemaVersion", 1},
+            {"ok", true},
+            {"pairs", std::move(pairs)},
+            {"unmatchedRef", scanned.unmatched_ref},
+            {"unmatchedForeign", scanned.unmatched_foreign},
+            {"ignoredRef", scanned.ignored_ref},
+            {"ignoredForeign", scanned.ignored_foreign},
+            {"refWithId", scanned.ref_with_id},
+            {"foreignWithId", scanned.foreign_with_id}};
+}
+
+json run_batch(JobConfig config) {
+    auto scanned = scan_batch(config);
+    if (scanned["ok"] != true) return scanned;
+    if (!config.output_dir.empty()) ensure_dirs(config.output_dir);
+    if (config.db_path.empty() && !config.output_dir.empty()) config.db_path = join(config.output_dir, ".audioswitch.db");
+    if (!config.db_path.empty()) store::open(config.db_path);
+    json jobs = json::array();
+    int failed = 0;
+    int skipped = 0;
+    int completed = 0;
+    for (const auto &item : scanned["pairs"]) {
+        JobConfig one = config;
+        one.kind = "single";
+        one.ref = join(config.ref_dir, item["ref"].get<std::string>());
+        one.foreign = join(config.foreign_dir, item["foreign"].get<std::string>());
+        one.output = join(config.output_dir, item["output"].get<std::string>());
+        one.job_id = item["id"].get<std::string>();
+        auto result = run_job(one);
+        if (result.value("status", "") == "skipped") ++skipped;
+        else if (result["ok"] == true) ++completed;
+        else ++failed;
+        jobs.push_back({{"id", item["id"]}, {"ok", result["ok"]}, {"status", result.value("status", json("failed"))},
+                        {"output", one.output},
+                        {"error", result.contains("error") ? result["error"] : json(nullptr)}});
+    }
+    return {{"schemaVersion", 1},
+            {"ok", failed == 0},
+            {"completed", completed},
+            {"skipped", skipped},
+            {"failed", failed},
+            {"jobs", std::move(jobs)},
+            {"unmatchedRef", scanned["unmatchedRef"]},
+            {"unmatchedForeign", scanned["unmatchedForeign"]}};
+}
+
+}  // namespace audioswitch::job

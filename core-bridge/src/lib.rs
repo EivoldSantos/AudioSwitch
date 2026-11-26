@@ -19,6 +19,11 @@ extern "C" {
     fn as_mux(request_json: *const c_char) -> *mut c_char;
     fn as_publish(request_json: *const c_char) -> *mut c_char;
     fn as_extract_synced(request_json: *const c_char) -> *mut c_char;
+    fn as_job_run(request_json: *const c_char) -> *mut c_char;
+    fn as_batch_scan(request_json: *const c_char) -> *mut c_char;
+    fn as_batch_run(request_json: *const c_char) -> *mut c_char;
+    fn as_store_open(request_json: *const c_char) -> *mut c_char;
+    fn as_job_status(request_json: *const c_char) -> *mut c_char;
 }
 
 /// Calls a native function that takes UTF-8 text and returns a v1 JSON envelope.
@@ -117,6 +122,31 @@ pub fn publish(request_json: &str) -> Result<serde_json::Value, String> {
 /// Copy the streams appended after the reference tracks (see `as_extract_synced`).
 pub fn extract_synced(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_extract_synced, request_json)
+}
+
+/// Run one job to completion (see `as_job_run`).
+pub fn job_run(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_run, request_json)
+}
+
+/// Scan SxxExx pairs (see `as_batch_scan`).
+pub fn batch_scan(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_batch_scan, request_json)
+}
+
+/// Scan and run each pair (see `as_batch_run`).
+pub fn batch_run(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_batch_run, request_json)
+}
+
+/// Open the SQLite queue and recover in-flight rows (see `as_store_open`).
+pub fn store_open(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_store_open, request_json)
+}
+
+/// Read one job row (see `as_job_status`).
+pub fn job_status(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_status, request_json)
 }
 
 /// Failure in the same v1 envelope that the native core returns.

@@ -1,21 +1,35 @@
 cmake_minimum_required(VERSION 3.21)
-project(audioswitch_core LANGUAGES CXX)
+project(audioswitch_core LANGUAGES C CXX)
 
 set(NLOHMANN_JSON_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../native/mkvtoolnix/lib/nlohmann-json/include")
+set(SQLITE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../native/sqlite")
 
 if(NOT AUDIOSWITCH_OPENCV_PREFIX AND NOT AUDIOSWITCH_BUILD_TESTS)
     message(FATAL_ERROR "Set AUDIOSWITCH_OPENCV_PREFIX (build it with scripts/build-opencv.sh)")
 endif()
 
+add_library(audioswitch_sqlite OBJECT "${SQLITE_DIR}/sqlite3.c")
+target_include_directories(audioswitch_sqlite PUBLIC "${SQLITE_DIR}")
+target_compile_definitions(audioswitch_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION SQLITE_DQS=0)
+if(MSVC)
+    set_property(TARGET audioswitch_sqlite PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    target_compile_options(audioswitch_sqlite PRIVATE /W0)
+endif()
+
 add_library(audioswitch_core STATIC src/common.cpp src/probe.cpp src/temporal.cpp src/temporal_api.cpp
     src/visual.cpp src/scene.cpp src/visual_api.cpp src/grab.cpp src/uniform.cpp
     src/subtitles.cpp src/tracks.cpp src/wav.cpp src/tracks_api.cpp src/audio.cpp src/audio_api.cpp
-    src/commit.cpp src/mux.cpp src/mux_api.cpp)
+    src/commit.cpp src/mux.cpp src/mux_api.cpp
+    src/config.cpp src/pairing.cpp src/cache.cpp src/store.cpp src/job.cpp src/job_api.cpp
+    $<TARGET_OBJECTS:audioswitch_sqlite>)
+add_dependencies(audioswitch_core audioswitch_sqlite)
 target_compile_features(audioswitch_core PRIVATE cxx_std_17)
 target_include_directories(audioswitch_core PUBLIC include PRIVATE
     "${AUDIOSWITCH_FFMPEG_PREFIX}/include"
     "${AUDIOSWITCH_OPENCV_PREFIX}/include"
-    "${NLOHMANN_JSON_INCLUDE}")
+    "${NLOHMANN_JSON_INCLUDE}"
+    src
+    "${SQLITE_DIR}")
 if(MSVC)
     set_property(TARGET audioswitch_core PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
     target_compile_options(audioswitch_core PRIVATE /EHsc /utf-8)
@@ -55,4 +69,16 @@ if(AUDIOSWITCH_BUILD_TESTS)
         target_compile_options(audioswitch_mux_tests PRIVATE /EHsc /utf-8)
     endif()
     add_test(NAME mux COMMAND audioswitch_mux_tests)
+
+    add_executable(audioswitch_jobs_tests
+        tests/jobs_tests.cpp src/common.cpp src/config.cpp src/pairing.cpp src/cache.cpp src/store.cpp
+        $<TARGET_OBJECTS:audioswitch_sqlite>)
+    add_dependencies(audioswitch_jobs_tests audioswitch_sqlite)
+    target_compile_features(audioswitch_jobs_tests PRIVATE cxx_std_17)
+    target_include_directories(audioswitch_jobs_tests PRIVATE include src "${NLOHMANN_JSON_INCLUDE}" "${SQLITE_DIR}")
+    if(MSVC)
+        set_property(TARGET audioswitch_jobs_tests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+        target_compile_options(audioswitch_jobs_tests PRIVATE /EHsc /utf-8)
+    endif()
+    add_test(NAME jobs COMMAND audioswitch_jobs_tests)
 endif()

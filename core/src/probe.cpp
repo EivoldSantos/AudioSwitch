@@ -4,6 +4,7 @@
 #include <string>
 
 #include "json_util.hpp"
+#include "probe.hpp"
 
 extern "C" {
 #include <libavcodec/codec_desc.h>
@@ -16,9 +17,7 @@ using audioswitch::failure;
 using audioswitch::json;
 
 struct CloseInput {
-    void operator()(AVFormatContext *input) const {
-        avformat_close_input(&input);
-    }
+    void operator()(AVFormatContext *input) const { avformat_close_input(&input); }
 };
 
 json ffmpeg_failure(const char *code, int status) {
@@ -32,14 +31,18 @@ json metadata(const AVDictionary *tags, const char *key) {
     return entry ? json(entry->value) : json(nullptr);
 }
 
-json probe(const char *path) {
-    if (!path || !*path) {
+}  // namespace
+
+namespace audioswitch {
+
+json probe_media(const std::string &path) {
+    if (path.empty()) {
         return failure("invalid_path", "Media path is empty");
     }
     AVFormatContext *raw = nullptr;
     AVDictionary *options = nullptr;
     av_dict_set(&options, "protocol_whitelist", "file", 0);
-    int status = avformat_open_input(&raw, path, nullptr, &options);
+    int status = avformat_open_input(&raw, path.c_str(), nullptr, &options);
     av_dict_free(&options);
     if (status < 0) {
         return ffmpeg_failure("open_failed", status);
@@ -55,18 +58,19 @@ json probe(const char *path) {
         const auto *codec = stream->codecpar;
         const auto *description = avcodec_descriptor_get(codec->codec_id);
         const auto *type = av_get_media_type_string(codec->codec_type);
-        streams.push_back({
-            {"index", stream->index}, {"type", type ? type : "unknown"},
-            {"codec", description ? description->name : "unknown"},
-            {"title", metadata(stream->metadata, "title")},
-            {"language", metadata(stream->metadata, "language")},
-            {"default", (stream->disposition & AV_DISPOSITION_DEFAULT) != 0},
-            {"forced", (stream->disposition & AV_DISPOSITION_FORCED) != 0},
-            {"width", codec->width}, {"height", codec->height},
-            {"channels", codec->ch_layout.nb_channels}, {"sampleRate", codec->sample_rate},
-            {"filename", metadata(stream->metadata, "filename")},
-            {"mimetype", metadata(stream->metadata, "mimetype")}
-        });
+        streams.push_back({{"index", stream->index},
+                           {"type", type ? type : "unknown"},
+                           {"codec", description ? description->name : "unknown"},
+                           {"title", metadata(stream->metadata, "title")},
+                           {"language", metadata(stream->metadata, "language")},
+                           {"default", (stream->disposition & AV_DISPOSITION_DEFAULT) != 0},
+                           {"forced", (stream->disposition & AV_DISPOSITION_FORCED) != 0},
+                           {"width", codec->width},
+                           {"height", codec->height},
+                           {"channels", codec->ch_layout.nb_channels},
+                           {"sampleRate", codec->sample_rate},
+                           {"filename", metadata(stream->metadata, "filename")},
+                           {"mimetype", metadata(stream->metadata, "mimetype")}});
     }
     json chapters = json::array();
     for (unsigned i = 0; i < input->nb_chapters; ++i) {
@@ -79,14 +83,17 @@ json probe(const char *path) {
     if (input->duration != AV_NOPTS_VALUE) {
         duration = static_cast<double>(input->duration) / AV_TIME_BASE;
     }
-    return {{"schemaVersion", 1}, {"ok", true},
-            {"durationSeconds", duration}, {"format", input->iformat->name},
-            {"chapterCount", input->nb_chapters}, {"chapters", std::move(chapters)},
+    return {{"schemaVersion", 1},
+            {"ok", true},
+            {"durationSeconds", duration},
+            {"format", input->iformat->name},
+            {"chapterCount", input->nb_chapters},
+            {"chapters", std::move(chapters)},
             {"streams", std::move(streams)}};
 }
 
-}  // namespace
+}  // namespace audioswitch
 
 extern "C" char *as_probe_media(const char *path_utf8) {
-    return audioswitch::guarded([&] { return probe(path_utf8); });
+    return audioswitch::guarded([&] { return audioswitch::probe_media(path_utf8 ? path_utf8 : ""); });
 }

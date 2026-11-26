@@ -1,0 +1,36 @@
+#pragma once
+
+#include "config.hpp"
+#include "json_util.hpp"
+
+#include <string>
+#include <vector>
+
+namespace audioswitch::store {
+
+struct JobRow {
+    std::string id;
+    std::string status;
+    std::string stage;
+    int attempt = 1;
+    std::string config;
+    std::string checkpoint;
+    std::string output;
+    std::string error;
+};
+
+struct OpenResult {
+    bool ok = false;
+    std::string error;
+    std::string path;
+    std::vector<std::string> recovered;
+};
+
+OpenResult open(const std::string &path);
+void close();
+bool upsert(const JobRow &row, std::string &error);
+bool load(const std::string &id, JobRow &row);
+std::vector<JobRow> list();
+std::vector<std::string> recover_interrupted();
+
+}  // namespace audioswitch::store

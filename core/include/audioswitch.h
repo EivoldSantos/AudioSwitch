@@ -88,6 +88,24 @@ char *as_publish(const char *request_json);
    Request: {output, reference, audioCount?, subtitleCount?}. */
 char *as_extract_synced(const char *request_json);
 
+/* Phase 5: jobs, batch and local store. */
+
+/* Run one job to completion (blocking). Request is a JobConfig JSON. */
+char *as_job_run(const char *request_json);
+
+/* Scan SxxExx pairs. Request: {refDir, foreignDir}. */
+char *as_batch_scan(const char *request_json);
+
+/* Scan and run each pair. Request: JobConfig with refDir/foreignDir/outputDir. */
+char *as_batch_run(const char *request_json);
+
+/* Open the SQLite queue and convert in-flight rows to interrupted/completed. Request: {path}. */
+char *as_store_open(const char *request_json);
+
+/* Read one job row. Request: {id, path?}. */
+char *as_job_status(const char *request_json);
+
 #ifdef __cplusplus
 }
 #endif
+
