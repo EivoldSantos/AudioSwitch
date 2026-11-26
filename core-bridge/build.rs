@@ -21,6 +21,7 @@ fn plain(path: &std::path::Path) -> String {
 fn main() {
     println!("cargo:rerun-if-env-changed=AUDIOSWITCH_FFMPEG_PREFIX");
     println!("cargo:rerun-if-changed=../core");
+    println!("cargo:rerun-if-changed=../native/sqlite");
     println!("cargo:rerun-if-changed=../native/mkvtoolnix/lib/nlohmann-json/include");
     let ffmpeg = PathBuf::from(
         env::var_os("AUDIOSWITCH_FFMPEG_PREFIX").expect("Build the vendored FFmpeg using scripts/build-ffmpeg.sh and set AUDIOSWITCH_FFMPEG_PREFIX"),
