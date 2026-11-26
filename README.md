@@ -30,6 +30,6 @@ O instalador está configurado para incluir a instalação offline do WebView2. 
 
 ## Escopo atual
 
-Esta entrega cobre inspeção de mídia. A configuração inicial da CI inclui o build Windows e o teste da CLI. O pipeline de sincronização, matching OpenCV, integração direta do MKVToolNix, paridade da CLI legada, preview, fila, persistência SQLite, shadcn/ui e validação completa da CI e do empacotamento continuam pendentes.
+O desktop tem a casca das telas da spec 11 (assistente, fila, projetos, histórico, diagnóstico, configurações, licenças) com probe e rascunho locais. As ações que dependem do motor ainda devolvem `not_implemented`. A CI cobre o build Windows e o teste da CLI. Ligar o pipeline à UI, preview, SQLite, shadcn/ui e o empacotamento em Windows limpo continuam pendentes.
 
 O código novo adota GPL-2.0-or-later. Cada componente de terceiros mantém seus próprios avisos e licenças. Uma distribuição pública exige revisão da configuração de build e dos fontes correspondentes.

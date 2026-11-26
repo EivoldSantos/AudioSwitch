@@ -1,122 +1,141 @@
-import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { ingestDropped } from "./drops";
+import { isTauri } from "./engine";
+import { t } from "./i18n";
+import { Diagnostics } from "./screens/diagnostics";
+import { History } from "./screens/history";
+import { Licenses } from "./screens/licenses";
+import { NewJob } from "./screens/new-job";
+import { Projects } from "./screens/projects";
+import { Queue } from "./screens/queue";
+import { Settings } from "./screens/settings";
+import { AppProvider, useApp } from "./state";
+import { fileName, type Screen } from "./types";
+import { Notice } from "./widgets";
 import "./style.css";
 
-type Locale = "pt" | "en";
-type Stream = { index: number; type: string; codec: string; language: string | null; title: string | null };
-type ProbeResult =
-  | { schemaVersion: 1; ok: true; durationSeconds: number | null; format: string; chapterCount: number; streams: Stream[] }
-  | { schemaVersion: 1; ok: false; error: { code: string; message: string } };
-const labels = {
-  pt: { inspect: "Inspecionar mídia", preferences: "Configurações", input: "Arquivo de mídia", choose: "Selecionar arquivo", drop: "ou arraste um arquivo para a janela", working: "Lendo arquivo…", format: "Formato", duration: "Duração", chapters: "Capítulos", index: "Faixa", type: "Tipo", language: "Idioma", title: "Nome" },
-  en: { inspect: "Inspect media", preferences: "Settings", input: "Media file", choose: "Choose file", drop: "or drop a file into the window", working: "Reading file…", format: "Format", duration: "Duration", chapters: "Chapters", index: "Track", type: "Type", language: "Language", title: "Name" },
-};
+const NAV: Screen[] = ["new", "queue", "projects", "history", "diagnostics", "settings", "licenses"];
 
-function App() {
-  const [locale, setLocale] = useState<Locale | null>(() => {
-    const saved = localStorage.getItem("locale");
-    return saved === "pt" || saved === "en" ? saved : null;
-  });
-  const [settings, setSettings] = useState(false);
-  const [path, setPath] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [result, setResult] = useState<Extract<ProbeResult, { ok: true }> | null>(null);
-  const request = useRef(0);
-  const t = labels[locale ?? "pt"];
+function Welcome() {
+  const app = useApp();
+  return <main className="welcome">
+    <h1>AudioSwitch</h1>
+    <h2>Idioma / Language</h2>
+    <div className="actions">
+      <button type="button" onClick={() => app.setLocale("pt")}>Português</button>
+      <button type="button" onClick={() => app.setLocale("en")}>English</button>
+    </div>
+  </main>;
+}
 
-  function changeLocale(value: Locale) {
-    localStorage.setItem("locale", value);
-    document.documentElement.lang = value === "pt" ? "pt-BR" : "en";
-    setLocale(value);
-  }
-
-  async function inspect(file: string) {
-    const serial = ++request.current;
-    setPath(file);
-    setResult(null);
-    setError("");
-    setBusy(true);
-    try {
-      const response = await invoke<ProbeResult>("probe_media", { path: file });
-      if (serial !== request.current) return;
-      if (response.ok) setResult(response);
-      else setError(response.error.message);
-    } catch (cause) {
-      if (serial === request.current) setError(String(cause));
-    } finally {
-      if (serial === request.current) setBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    if (!locale) return;
-    document.documentElement.lang = locale === "pt" ? "pt-BR" : "en";
-    let active = true;
-    const subscription = getCurrentWebview().onDragDropEvent(({ payload }) => {
-      if (active && payload.type === "drop" && payload.paths[0]) {
-        setSettings(false);
-        void inspect(payload.paths[0]);
-      }
-    });
-    void subscription.catch((cause) => { if (active) setError(String(cause)); });
-    return () => {
-      active = false;
-      void subscription.then((unlisten) => unlisten(), () => undefined);
-    };
-  }, [locale]);
-
-  async function choose() {
-    try {
-      const file = await open({ multiple: false, directory: false });
-      if (typeof file === "string") await inspect(file);
-    } catch (cause) {
-      setError(String(cause));
-    }
-  }
-
-  const languages = <div className="actions">
-    <button onClick={() => changeLocale("pt")} aria-pressed={locale === "pt"}>Português</button>
-    <button onClick={() => changeLocale("en")} aria-pressed={locale === "en"}>English</button>
-  </div>;
-
-  if (!locale) return <main className="welcome"><h1>AudioSwitch</h1><h2>Idioma / Language</h2>{languages}</main>;
-  return <div className="shell">
-    <aside>
-      <strong>AudioSwitch</strong>
-      <nav aria-label="AudioSwitch">
-        <button onClick={() => setSettings(false)} aria-current={!settings ? "page" : undefined}>{t.inspect}</button>
-        <button onClick={() => setSettings(true)} aria-current={settings ? "page" : undefined}>{t.preferences}</button>
-      </nav>
-    </aside>
-    <main>
-      <h1>{settings ? t.preferences : t.inspect}</h1>
-      {settings ? <section className="panel"><h2>{t.language}</h2>{languages}</section> : <>
-        <section className="panel drop">
-          <h2>{t.input}</h2>
-          <button className="primary" onClick={() => void choose()}>{t.choose}</button>
-          <p>{t.drop}</p>
-          {path && <p className="path">{path}</p>}
-        </section>
-        {busy && <p role="status">{t.working}</p>}
-        {error && <p className="error" role="alert">{error}</p>}
-        {result && <section className="panel results">
-          <dl>
-            <div><dt>{t.format}</dt><dd>{result.format}</dd></div>
-            <div><dt>{t.duration}</dt><dd>{result.durationSeconds === null ? "—" : `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(result.durationSeconds)} s`}</dd></div>
-            <div><dt>{t.chapters}</dt><dd>{result.chapterCount}</dd></div>
-          </dl>
-          <table>
-            <thead><tr><th>{t.index}</th><th>{t.type}</th><th>Codec</th><th>{t.language}</th><th>{t.title}</th></tr></thead>
-            <tbody>{result.streams.map((stream) => <tr key={stream.index}><td>{stream.index}</td><td>{stream.type}</td><td>{stream.codec}</td><td>{stream.language ?? "—"}</td><td>{stream.title ?? "—"}</td></tr>)}</tbody>
-          </table>
-        </section>}
-      </>}
-    </main>
+function AssignDialog() {
+  const app = useApp();
+  const copy = t(app.locale ?? "pt");
+  if (!app.assign?.length) return null;
+  const path = app.assign[0];
+  return <div className="modal" role="dialog" aria-modal="true" aria-labelledby="assign-title">
+    <div className="panel">
+      <h2 id="assign-title">{copy.wizard.assignTitle}</h2>
+      <p>{copy.wizard.assignBody}</p>
+      <p className="path">{path}</p>
+      <div className="actions">
+        <button type="button" className="primary" onClick={() => app.applyAssign({ path, asRef: true })}>{copy.wizard.asRef}</button>
+        <button type="button" className="primary" onClick={() => app.applyAssign({ path, asForeign: true })}>{copy.wizard.asForeign}</button>
+        <button type="button" onClick={() => {
+          const rest = app.assign!.slice(1);
+          app.setAssign(rest.length ? rest : null);
+        }}>{copy.wizard.ignore}</button>
+      </div>
+    </div>
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+function Shell() {
+  const app = useApp();
+  const copy = t(app.locale ?? "pt");
+  const titles: Record<Screen, string> = {
+    new: copy.nav.new,
+    queue: copy.nav.queue,
+    projects: copy.nav.projects,
+    history: copy.nav.history,
+    diagnostics: copy.nav.diagnostics,
+    settings: copy.nav.settings,
+    licenses: copy.nav.licenses,
+  };
+
+  useEffect(() => {
+    function onDragOver(event: DragEvent) { event.preventDefault(); }
+    function onDrop(event: DragEvent) {
+      event.preventDefault();
+      const files = Array.from(event.dataTransfer?.files ?? []).map((file) => {
+        const extra = file as File & { path?: string };
+        return extra.path || file.name;
+      });
+      if (!files.length) return;
+      app.setScreen("new");
+      app.setStep("files");
+      ingestDropped(files);
+    }
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("drop", onDrop);
+    if (!isTauri()) {
+      return () => {
+        window.removeEventListener("dragover", onDragOver);
+        window.removeEventListener("drop", onDrop);
+      };
+    }
+    let active = true;
+    const subscription = getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (!active || payload.type !== "drop") return;
+      app.setScreen("new");
+      app.setStep("files");
+      ingestDropped(payload.paths);
+    });
+    return () => {
+      active = false;
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("drop", onDrop);
+      void subscription.then((unlisten) => unlisten(), () => undefined);
+    };
+  }, [app.setScreen, app.setStep]);
+
+  return <div className="shell">
+    <aside>
+      <strong>{copy.app}</strong>
+      <nav aria-label="AudioSwitch">
+        {NAV.map((id) => <button key={id} type="button" onClick={() => app.setScreen(id)} aria-current={app.screen === id ? "page" : undefined}>{titles[id]}</button>)}
+      </nav>
+      <div className="aside-foot">
+        <div className="actions">
+          <button type="button" aria-pressed={app.mode === "simple"} onClick={() => app.setMode("simple")}>{copy.mode.simple}</button>
+          <button type="button" aria-pressed={app.mode === "pro"} onClick={() => app.setMode("pro")}>{copy.mode.pro}</button>
+        </div>
+        {fileName(app.config.ref) && <p className="muted path">{fileName(app.config.ref)}</p>}
+      </div>
+    </aside>
+    <main>
+      <h1>{titles[app.screen]}</h1>
+      <div aria-live="polite" className="live">
+        {app.notice && <Notice kind={app.notice.kind} text={app.notice.text} locale={app.locale ?? "pt"} />}
+      </div>
+      {app.screen === "new" && <NewJob />}
+      {app.screen === "queue" && <Queue />}
+      {app.screen === "projects" && <Projects />}
+      {app.screen === "history" && <History />}
+      {app.screen === "diagnostics" && <Diagnostics />}
+      {app.screen === "settings" && <Settings />}
+      {app.screen === "licenses" && <Licenses />}
+    </main>
+    <AssignDialog />
+  </div>;
+}
+
+function Root() {
+  const app = useApp();
+  if (!app.locale) return <Welcome />;
+  return <Shell />;
+}
+
+createRoot(document.getElementById("root")!).render(<AppProvider><Root /></AppProvider>);

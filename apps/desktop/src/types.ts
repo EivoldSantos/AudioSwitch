@@ -1,0 +1,221 @@
+export type Locale = "pt" | "en";
+export type Mode = "simple" | "pro";
+export type Screen =
+  | "new"
+  | "queue"
+  | "projects"
+  | "history"
+  | "diagnostics"
+  | "settings"
+  | "licenses";
+export type WizardStep = "files" | "tracks" | "output" | "review";
+export type JobKind = "single" | "batch";
+
+export type Stream = {
+  index: number;
+  type: string;
+  codec: string;
+  language: string | null;
+  title: string | null;
+};
+
+export type ProbeOk = {
+  schemaVersion: 1;
+  ok: true;
+  durationSeconds: number | null;
+  format: string;
+  chapterCount: number;
+  streams: Stream[];
+};
+
+export type ProbeErr = {
+  schemaVersion: 1;
+  ok: false;
+  error: { code: string; message: string };
+};
+
+export type ProbeResult = ProbeOk | ProbeErr;
+
+export type Envelope =
+  | { schemaVersion: 1; ok: true; [key: string]: unknown }
+  | { schemaVersion: 1; ok: false; error: { code: string; message: string } };
+
+export type JobConfig = {
+  schemaVersion: 1;
+  kind: JobKind;
+  ref: string;
+  foreign: string;
+  output: string;
+  subtitle: string;
+  refDir: string;
+  foreignDir: string;
+  outputDir: string;
+  overwrite: boolean;
+  refLang: string;
+  foreignLang: string;
+  refStreamIdx: string;
+  foreignStreamIdx: string;
+  foreignTracks: string;
+  autoDetect: boolean;
+  outputAudio: string;
+  outputCsv: string;
+  qcDir: string;
+  noSubtitles: boolean;
+  sceneThreshold: number;
+  matchThreshold: number;
+  similarityThreshold: number;
+  forceSyncPoints: string;
+  forceSyncOnly: boolean;
+  precise: boolean;
+  keepAspect: boolean;
+  uniformInterval: number;
+  uniformRefAspect: string;
+  uniformForeignAspect: string;
+  uniformCropCenter: number;
+  uniformMatchThreshold: number;
+  uniformMinVariance: number;
+  uniformMinBlur: number;
+  uniformMinEdges: number;
+  dbThreshold: number;
+  minSegmentDuration: number;
+  firstSegmentAdjust: number;
+  lastSegmentAdjust: number;
+  muxCodec: string;
+  muxBitrate: string;
+  cleanTrackNames: boolean;
+  extractAudio: boolean;
+  extractSubtitles: boolean;
+  deleteAfterExtract: boolean;
+  useCache: boolean;
+  lowMemory: boolean;
+  maxWorkers: number;
+  reviewBeforeRender: boolean;
+};
+
+export type Prefs = {
+  concurrency: number;
+  retentionDays: number;
+  cachePath: string;
+};
+
+export type SavedProject = {
+  id: string;
+  name: string;
+  updatedAt: string;
+  missing: boolean;
+  config: JobConfig;
+};
+
+export type QueueItem = {
+  id: string;
+  name: string;
+  status: "draft" | "queued";
+  stage: string;
+  createdAt: string;
+  config: JobConfig;
+};
+
+export type HistoryItem = {
+  id: string;
+  name: string;
+  finishedAt: string;
+  result: "ok" | "failed" | "cancelled";
+  note: string;
+};
+
+export const defaultConfig = (): JobConfig => ({
+  schemaVersion: 1,
+  kind: "single",
+  ref: "",
+  foreign: "",
+  output: "",
+  subtitle: "",
+  refDir: "",
+  foreignDir: "",
+  outputDir: "",
+  overwrite: false,
+  refLang: "eng",
+  foreignLang: "",
+  refStreamIdx: "",
+  foreignStreamIdx: "",
+  foreignTracks: "primary",
+  autoDetect: true,
+  outputAudio: "",
+  outputCsv: "",
+  qcDir: "",
+  noSubtitles: false,
+  sceneThreshold: 0.25,
+  matchThreshold: 0.7,
+  similarityThreshold: 4,
+  forceSyncPoints: "",
+  forceSyncOnly: false,
+  precise: false,
+  keepAspect: false,
+  uniformInterval: 0,
+  uniformRefAspect: "",
+  uniformForeignAspect: "",
+  uniformCropCenter: 0.7,
+  uniformMatchThreshold: 0.7,
+  uniformMinVariance: 150,
+  uniformMinBlur: 40,
+  uniformMinEdges: 300,
+  dbThreshold: -40,
+  minSegmentDuration: 5,
+  firstSegmentAdjust: 0,
+  lastSegmentAdjust: 0,
+  muxCodec: "aac",
+  muxBitrate: "192k",
+  cleanTrackNames: false,
+  extractAudio: false,
+  extractSubtitles: false,
+  deleteAfterExtract: false,
+  useCache: true,
+  lowMemory: false,
+  maxWorkers: 0,
+  reviewBeforeRender: true,
+});
+
+export const defaultPrefs = (): Prefs => ({
+  concurrency: 1,
+  retentionDays: 30,
+  cachePath: "",
+});
+
+export function suggestOutput(refPath: string): string {
+  if (!refPath) return "";
+  const slash = Math.max(refPath.lastIndexOf("\\"), refPath.lastIndexOf("/"));
+  const dir = slash >= 0 ? refPath.slice(0, slash + 1) : "";
+  const file = slash >= 0 ? refPath.slice(slash + 1) : refPath;
+  const dot = file.lastIndexOf(".");
+  const stem = dot > 0 ? file.slice(0, dot) : file;
+  return `${dir}${stem}_synced.mkv`;
+}
+
+export function fileName(path: string): string {
+  if (!path) return "";
+  const slash = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+  return slash >= 0 ? path.slice(slash + 1) : path;
+}
+
+export function hasAdvancedOptions(config: JobConfig): boolean {
+  const d = defaultConfig();
+  const keys: (keyof JobConfig)[] = [
+    "sceneThreshold", "matchThreshold", "similarityThreshold", "forceSyncPoints",
+    "forceSyncOnly", "precise", "keepAspect", "uniformInterval", "uniformRefAspect",
+    "uniformForeignAspect", "uniformCropCenter", "uniformMatchThreshold",
+    "uniformMinVariance", "uniformMinBlur", "uniformMinEdges", "dbThreshold",
+    "minSegmentDuration", "firstSegmentAdjust", "lastSegmentAdjust", "muxCodec",
+    "muxBitrate", "cleanTrackNames", "extractAudio", "extractSubtitles",
+    "deleteAfterExtract", "useCache", "lowMemory", "maxWorkers", "qcDir",
+    "outputAudio", "outputCsv",
+  ];
+  return keys.some((key) => config[key] !== d[key]);
+}
+
+export function isVideoPath(path: string): boolean {
+  return /\.(mkv|mp4|avi|mov|ts|webm)$/i.test(path);
+}
+
+export function isSubtitlePath(path: string): boolean {
+  return /\.(srt|ass|ssa)$/i.test(path);
+}
