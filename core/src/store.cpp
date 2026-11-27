@@ -3,7 +3,7 @@
 #include "io_utf8.hpp"
 
 #include <cstdint>
-#include <fstream>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <set>
@@ -84,8 +84,11 @@ bool file_nonempty(const std::string &path) {
     const uint64_t size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
     return size > 0;
 #else
-    std::ifstream probe(path, std::ios::binary);
-    return static_cast<bool>(probe) && probe.peek() != std::ifstream::traits_type::eof();
+    FILE *file = io::open_utf8(path, "rb");
+    if (!file) return false;
+    const int next = std::fgetc(file);
+    std::fclose(file);
+    return next != EOF;
 #endif
 }
 
@@ -241,6 +244,30 @@ bool remove(const std::string &id, std::string &error) {
     if (status != SQLITE_DONE) {
         error = sqlite3_errmsg(g_db);
         return false;
+    }
+    return true;
+}
+
+bool purge(std::string &error) {
+    std::vector<std::string> ids;
+    {
+        std::lock_guard<std::mutex> lock(g_lock);
+        if (!g_db) {
+            error = "Store is closed";
+            return false;
+        }
+        Stmt stmt;
+        if (sqlite3_prepare_v2(g_db, "SELECT id FROM jobs;", -1, &stmt.stmt, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(stmt.get()) == SQLITE_ROW) ids.push_back(column_text(stmt.get(), 0));
+        }
+        if (!exec("DELETE FROM jobs;", error)) return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_cmd_lock);
+        for (const auto &id : ids) {
+            g_deleted.insert(id);
+            g_commands[id] = "cancel";
+        }
     }
     return true;
 }

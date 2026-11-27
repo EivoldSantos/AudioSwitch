@@ -29,6 +29,46 @@ std::wstring wide(const std::string &utf8) {
 #endif
 }
 
+std::string utf8(const std::wstring &wide_text) {
+#ifdef _WIN32
+    if (wide_text.empty()) return {};
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, wide_text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 1) return {};
+    std::string out(static_cast<size_t>(bytes - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide_text.c_str(), -1, out.data(), bytes, nullptr, nullptr);
+    return out;
+#else
+    (void)wide_text;
+    return {};
+#endif
+}
+
+std::string join(const std::string &dir, const std::string &name) {
+    if (dir.empty()) return name;
+    const char last = dir.back();
+    if (last == '\\' || last == '/') return dir + name;
+#ifdef _WIN32
+    return dir + "\\" + name;
+#else
+    return dir + "/" + name;
+#endif
+}
+
+std::string temp_dir() {
+#ifdef _WIN32
+    wchar_t buf[MAX_PATH];
+    const DWORD n = GetTempPathW(MAX_PATH, buf);
+    if (!n) return {};
+    std::wstring wide_text(buf, n);
+    while (!wide_text.empty() && (wide_text.back() == L'\\' || wide_text.back() == L'/')) {
+        wide_text.pop_back();
+    }
+    return utf8(wide_text);
+#else
+    return "/tmp";
+#endif
+}
+
 std::string long_path(const std::string &utf8) {
 #ifdef _WIN32
     if (utf8.size() >= 2 && utf8[0] == '\\' && utf8[1] == '\\') return utf8;

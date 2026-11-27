@@ -1,14 +1,13 @@
 #include "audio.hpp"
 
 #include "ffmpeg_util.hpp"
+#include "io_utf8.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <fstream>
 #include <limits>
 #include <memory>
 
@@ -592,10 +591,11 @@ ExtractSubtitlesResult extract_subtitles(const ExtractSubtitlesRequest &request)
         return result;
     }
 
-    namespace fs = std::filesystem;
-    fs::path dir = request.output_dir.empty() ? fs::temp_directory_path() : fs::path(request.output_dir);
-    std::error_code ec;
-    fs::create_directories(dir, ec);
+    std::string dir = request.output_dir.empty() ? io::temp_dir() : request.output_dir;
+    if (dir.empty() || !io::ensure_dirs(dir, result.error)) {
+        if (result.error.empty()) result.error = "Cannot create subtitle output directory";
+        return result;
+    }
 
     struct Pending {
         int index = 0;
@@ -713,7 +713,7 @@ ExtractSubtitlesResult extract_subtitles(const ExtractSubtitlesRequest &request)
         const char *ext = file.passthrough ? ".sup" : (item.kind == subtitles::Kind::Ass ? ".ass" : ".srt");
         char name[64];
         std::snprintf(name, sizeof(name), "subtitle_%d%s", item.index, ext);
-        file.path = (dir / name).string();
+        file.path = io::join(dir, name);
         file.format = subtitles::kind_name(item.kind);
 
         if (file.passthrough) {
@@ -721,10 +721,8 @@ ExtractSubtitlesResult extract_subtitles(const ExtractSubtitlesRequest &request)
                 result.error = "Empty PGS (.sup) subtitle stream";
                 return result;
             }
-            std::ofstream out(file.path, std::ios::binary);
-            if (out && !item.bitmap.empty()) {
-                out.write(reinterpret_cast<const char *>(item.bitmap.data()),
-                          static_cast<std::streamsize>(item.bitmap.size()));
+            if (!io::write_file(file.path, item.bitmap.data(), item.bitmap.size(), result.error)) {
+                return result;
             }
             result.files.push_back(std::move(file));
             continue;

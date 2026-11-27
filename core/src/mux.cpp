@@ -2,6 +2,7 @@
 
 #include "audio.hpp"
 #include "ffmpeg_util.hpp"
+#include "io_utf8.hpp"
 #include "preview_select.hpp"
 #include "subtitles.hpp"
 
@@ -12,7 +13,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <functional>
 #include <mutex>
 #include <utility>
@@ -177,11 +177,12 @@ int first_stream(const AVFormatContext *ctx, AVMediaType type) {
 
 void write_preview_progress(const std::string &output, double percent, const char *stage) {
     if (output.empty()) return;
-    std::ofstream out(output + ".progress", std::ios::binary | std::ios::trunc);
-    if (!out) return;
     char value[32];
     std::snprintf(value, sizeof(value), "%.1f", std::min(100.0, std::max(0.0, percent)));
-    out << "{\"percent\":" << value << ",\"stage\":\"" << (stage ? stage : "") << "\"}";
+    const std::string body =
+        std::string("{\"percent\":") + value + ",\"stage\":\"" + (stage ? stage : "") + "\"}";
+    std::string error;
+    io::write_file(output + ".progress", body.data(), body.size(), error);
 }
 
 bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCodecID codec_id, int bitrate,
@@ -1161,15 +1162,18 @@ PreviewResult preview(const PreviewRequest &request) {
     const std::string aac = request.output + ".as-preview.m4a";
     const std::string tmp = request.output + ".as-tmp.mp4";
     const std::string sidecar = request.output + ".json";
+    const std::string sidecar_tmp = staging_path(sidecar);
     remove_file(wav);
     remove_file(aac);
     remove_file(tmp);
+    remove_file(sidecar_tmp);
     auto cleanup = [&] {
         remove_file(wav);
         remove_file(aac);
         remove_file(request.output + ".progress");
         remove_file(tmp);
         remove_file(sidecar);
+        remove_file(sidecar_tmp);
     };
 
     audio::Pcm joined;
@@ -1350,15 +1354,13 @@ PreviewResult preview(const PreviewRequest &request) {
     for (const auto &clip : result.clips) {
         meta["clips"].push_back({{"start", clip.start}, {"duration", clip.duration}});
     }
-    {
-        std::ofstream side(sidecar, std::ios::binary);
-        if (!side) {
-            cleanup();
-            result.error_code = "preview_failed";
-            result.error = "Cannot write preview sidecar";
-            return result;
-        }
-        side << meta.dump(2);
+    const std::string sidecar_body = meta.dump(2);
+    std::string sidecar_error;
+    if (!io::write_file(sidecar_tmp, sidecar_body.data(), sidecar_body.size(), sidecar_error)) {
+        cleanup();
+        result.error_code = "preview_failed";
+        result.error = "Cannot write preview sidecar";
+        return result;
     }
     PublishRequest publish_request;
     publish_request.staging = tmp;
@@ -1369,6 +1371,18 @@ PreviewResult preview(const PreviewRequest &request) {
         cleanup();
         result.error_code = published.error_code.empty() ? "preview_failed" : published.error_code;
         result.error = published.error;
+        return result;
+    }
+    PublishRequest sidecar_publish;
+    sidecar_publish.staging = sidecar_tmp;
+    sidecar_publish.destination = sidecar;
+    sidecar_publish.overwrite = true;
+    const auto sidecar_published = publish(sidecar_publish);
+    if (!sidecar_published.ok) {
+        remove_file(request.output);
+        cleanup();
+        result.error_code = sidecar_published.error_code.empty() ? "preview_failed" : sidecar_published.error_code;
+        result.error = sidecar_published.error.empty() ? "Cannot publish preview sidecar" : sidecar_published.error;
         return result;
     }
     remove_file(wav);

@@ -38,6 +38,9 @@ jobs:
         if: steps.native.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: bash scripts/build-opencv.sh
+      - name: Forbid narrow-char file I/O in core
+        shell: pwsh
+        run: ./scripts/check-utf8-io.ps1
       - name: Native unit tests (temporal, tracks, mux and jobs)
         shell: pwsh
         run: |

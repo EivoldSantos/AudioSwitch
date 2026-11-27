@@ -7,7 +7,10 @@
 namespace audioswitch::io {
 
 std::wstring wide(const std::string &utf8);
+std::string utf8(const std::wstring &wide_text);
 std::string long_path(const std::string &utf8);
+std::string join(const std::string &dir, const std::string &name);
+std::string temp_dir();
 FILE *open_utf8(const std::string &path, const char *mode);
 bool write_file(const std::string &path, const void *data, size_t size, std::string &error);
 bool read_file(const std::string &path, std::string &out, std::string &error);

@@ -1,10 +1,11 @@
 #include "subtitles.hpp"
 
+#include "io_utf8.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 #include <regex>
 #include <sstream>
 
@@ -162,27 +163,23 @@ double ass_time_to_seconds(const std::string &text) {
 }
 
 std::string read_text_file(const std::string &path, std::string &error) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    std::string raw;
+    if (!io::read_file(path, raw, error)) {
         error = "Cannot read subtitle file";
         return {};
     }
-    std::vector<unsigned char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     size_t skip = 0;
-    if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) skip = 3;
-    std::string utf8(bytes.begin() + static_cast<std::ptrdiff_t>(skip), bytes.end());
-    if (skip > 0 || utf8_ok(utf8)) return utf8;
-    return latin1_to_utf8(bytes);
+    if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) {
+        skip = 3;
+    }
+    std::string decoded = raw.substr(skip);
+    if (skip > 0 || utf8_ok(decoded)) return decoded;
+    return latin1_to_utf8(std::vector<unsigned char>(raw.begin(), raw.end()));
 }
 
 bool write_text_file(const std::string &path, const std::string &text, std::string &error) {
-    std::ofstream out(path, std::ios::binary);
-    if (!out) {
-        error = "Cannot write subtitle file";
-        return false;
-    }
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!out) {
+    if (!io::write_file(path, text.data(), text.size(), error)) {
         error = "Cannot write subtitle file";
         return false;
     }
