@@ -2,6 +2,8 @@
 
 #include "audio.hpp"
 #include "ffmpeg_util.hpp"
+#include "preview_select.hpp"
+#include "subtitles.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -893,6 +895,139 @@ ExtractSyncedResult extract_synced(const ExtractSyncedRequest &request) {
     return result;
 }
 
+namespace {
+
+double packet_time(const AVStream *stream, int64_t ts) {
+    if (!stream || ts == AV_NOPTS_VALUE) return -1;
+    return ts * av_q2d(stream->time_base);
+}
+
+double speech_ratio(const audio::Pcm &pcm, double threshold_db) {
+    if (!pcm.rate || pcm.samples.empty() || pcm.channels <= 0) return 0;
+    const double threshold = std::pow(10.0, threshold_db / 20.0);
+    const int hop = std::max(1, pcm.rate / 50);
+    int voiced = 0;
+    int total = 0;
+    for (int64_t i = 0; i + hop <= pcm.frames(); i += hop) {
+        double peak = 0;
+        for (int n = 0; n < hop; ++n) {
+            for (int c = 0; c < pcm.channels; ++c) {
+                peak = std::max(peak, std::fabs(static_cast<double>(pcm.samples[(i + n) * pcm.channels + c]) / 32768.0));
+            }
+        }
+        ++total;
+        if (peak >= threshold) ++voiced;
+    }
+    return total ? static_cast<double>(voiced) / total : 0;
+}
+
+std::vector<preview::CueHint> load_preview_cues(const std::string &path) {
+    std::vector<preview::CueHint> hints;
+    if (path.empty() || !file_exists(path)) return hints;
+    std::string error;
+    const std::string text = subtitles::read_text_file(path, error);
+    if (text.empty()) return hints;
+    if (subtitles::detect_kind(path, "") == subtitles::Kind::Ass) {
+        for (const auto &cue : subtitles::parse_ass(text).dialogues) {
+            preview::CueHint hint;
+            hint.start = cue.start;
+            hint.end = cue.end;
+            const auto comma1 = cue.rest.find(',');
+            if (comma1 != std::string::npos) {
+                const auto comma2 = cue.rest.find(',', comma1 + 1);
+                if (comma2 != std::string::npos) hint.speaker = cue.rest.substr(comma1 + 1, comma2 - comma1 - 1);
+            }
+            hints.push_back(std::move(hint));
+        }
+        return hints;
+    }
+    for (const auto &cue : subtitles::parse_srt(text)) hints.push_back({cue.start, cue.end, {}});
+    return hints;
+}
+
+double keyframe_time(AVFormatContext *ctx, int index, double t0) {
+    AVStream *stream = ctx->streams[index];
+    const int64_t ts = static_cast<int64_t>(t0 / av_q2d(stream->time_base));
+    if (av_seek_frame(ctx, index, ts, AVSEEK_FLAG_BACKWARD) < 0) {
+        av_seek_frame(ctx, -1, static_cast<int64_t>(t0 * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
+    }
+    PacketPtr packet(av_packet_alloc());
+    if (!packet) return t0;
+    while (av_read_frame(ctx, packet.get()) >= 0) {
+        if (packet->stream_index != index) {
+            av_packet_unref(packet.get());
+            continue;
+        }
+        if (!(packet->flags & AV_PKT_FLAG_KEY)) {
+            av_packet_unref(packet.get());
+            continue;
+        }
+        const int64_t pts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+        av_packet_unref(packet.get());
+        const double t = packet_time(stream, pts);
+        return t >= 0 ? t : t0;
+    }
+    return t0;
+}
+
+int64_t seconds_to_ts(double seconds, AVRational time_base) {
+    return av_rescale_q(static_cast<int64_t>(std::llround(seconds * 1000000.0)), AVRational{1, 1000000}, time_base);
+}
+
+bool copy_video_clip(AVFormatContext *from, int in_index, AVFormatContext *out_ctx, AVStream *to, double origin,
+                     double duration, double timeline, std::string &error) {
+    AVStream *origin_st = from->streams[in_index];
+    const int64_t seek_ts = static_cast<int64_t>(origin / av_q2d(origin_st->time_base));
+    av_seek_frame(from, in_index, seek_ts, AVSEEK_FLAG_BACKWARD);
+    PacketPtr packet(av_packet_alloc());
+    if (!packet) {
+        error = "Cannot allocate packet";
+        return false;
+    }
+    const double end = origin + duration;
+    bool started = false;
+    while (av_read_frame(from, packet.get()) >= 0) {
+        if (packet->stream_index != in_index) {
+            av_packet_unref(packet.get());
+            continue;
+        }
+        const int64_t in_ts = packet->pts != AV_NOPTS_VALUE ? packet->pts : packet->dts;
+        const double t = packet_time(origin_st, in_ts);
+        if (!started) {
+            if (!(packet->flags & AV_PKT_FLAG_KEY)) {
+                av_packet_unref(packet.get());
+                continue;
+            }
+            started = true;
+        }
+        if (t >= end + 0.2) {
+            av_packet_unref(packet.get());
+            break;
+        }
+        auto remap = [&](int64_t src) -> int64_t {
+            if (src == AV_NOPTS_VALUE) return AV_NOPTS_VALUE;
+            const double src_t = src * av_q2d(origin_st->time_base);
+            return seconds_to_ts((src_t - origin) + timeline, to->time_base);
+        };
+        packet->pts = remap(packet->pts);
+        packet->dts = remap(packet->dts != AV_NOPTS_VALUE ? packet->dts : in_ts);
+        if (packet->duration > 0) {
+            packet->duration = av_rescale_q(packet->duration, origin_st->time_base, to->time_base);
+        }
+        packet->stream_index = to->index;
+        packet->pos = -1;
+        const int status = av_interleaved_write_frame(out_ctx, packet.get());
+        av_packet_unref(packet.get());
+        if (status < 0) {
+            error = "Preview write failed: " + av_message(status);
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 PreviewResult preview(const std::string &source, const std::string &output) {
     PreviewRequest request;
     request.path = source;
@@ -930,6 +1065,60 @@ PreviewResult preview(const PreviewRequest &request) {
         return result;
     }
 
+    double duration = 0;
+    if (video_in->streams[video]->duration > 0) {
+        duration = video_in->streams[video]->duration * av_q2d(video_in->streams[video]->time_base);
+    } else if (video_in->duration > 0) {
+        duration = static_cast<double>(video_in->duration) / AV_TIME_BASE;
+    }
+    write_preview_progress(request.output, 2, "extract");
+    std::string subtitle_path = request.subtitle;
+    if (subtitle_path.empty()) {
+        const auto slash = request.path.find_last_of("\\/");
+        const auto name = slash == std::string::npos ? request.path : request.path.substr(slash + 1);
+        const auto dot = name.find_last_of('.');
+        const std::string stem =
+            (slash == std::string::npos ? std::string() : request.path.substr(0, slash + 1)) +
+            (dot == std::string::npos ? name : name.substr(0, dot));
+        for (const char *ext : {".srt", ".ass", ".ssa"}) {
+            if (file_exists(stem + ext)) {
+                subtitle_path = stem + ext;
+                break;
+            }
+        }
+    }
+    preview::SelectRequest select;
+    select.duration = duration;
+    select.cues = load_preview_cues(subtitle_path);
+    select.speech_start = request.speech_start;
+    select.speech_end = request.speech_end;
+    select.seed = preview::seed_from_text(request.path + "|" + audio_source);
+    if (select.cues.empty()) {
+        select.density = [&](double start, double span) {
+            audio::ExtractAudioRequest probe;
+            probe.path = audio_source;
+            probe.stream_index = request.audio_stream;
+            probe.start = start + std::max(0.0, span * 0.3);
+            probe.end = probe.start + std::min(2.0, std::max(0.4, span * 0.4));
+            auto sampled = audio::extract_audio(probe);
+            if (!sampled.ok) return 0.0;
+            return speech_ratio(sampled.pcm, request.db_threshold);
+        };
+    }
+    auto selected = preview::select_clips(select);
+    if (selected.clips.empty()) {
+        preview::Clip whole;
+        whole.start = 0;
+        whole.duration = duration > 0 ? std::min(preview::kClipDuration, duration) : preview::kClipDuration;
+        selected.clips.push_back(whole);
+    }
+
+    std::vector<double> origins;
+    origins.reserve(selected.clips.size());
+    for (const auto &clip : selected.clips) {
+        origins.push_back(keyframe_time(video_in.get(), video, clip.start));
+    }
+
     const std::string wav = request.output + ".as-preview.wav";
     const std::string aac = request.output + ".as-preview.m4a";
     remove_file(wav);
@@ -939,24 +1128,51 @@ PreviewResult preview(const PreviewRequest &request) {
         remove_file(aac);
         remove_file(request.output + ".progress");
     };
-    write_preview_progress(request.output, 1, "extract");
-    audio::ExtractAudioRequest extract;
-    extract.path = audio_source;
-    extract.stream_index = request.audio_stream;
-    extract.output = wav;
-    extract.progress = [&](double fraction) {
-        write_preview_progress(request.output, 2.0 + fraction * 53.0, "extract");
-    };
-    auto extracted = audio::extract_audio(extract);
-    if (!extracted.ok) {
+
+    audio::Pcm joined;
+    joined.rate = audio::kDefaultRate;
+    joined.channels = audio::kDefaultChannels;
+    for (size_t i = 0; i < selected.clips.size(); ++i) {
+        write_preview_progress(request.output, 5.0 + (50.0 * static_cast<double>(i) / selected.clips.size()), "extract");
+        audio::ExtractAudioRequest extract;
+        extract.path = audio_source;
+        extract.stream_index = request.audio_stream;
+        extract.start = origins[i];
+        extract.end = origins[i] + selected.clips[i].duration;
+        extract.progress = [&](double fraction) {
+            const double base = 5.0 + (50.0 * static_cast<double>(i) / selected.clips.size());
+            const double step = 50.0 / selected.clips.size();
+            write_preview_progress(request.output, base + fraction * step, "extract");
+        };
+        auto extracted = audio::extract_audio(extract);
+        if (!extracted.ok) {
+            cleanup();
+            result.error_code = "preview_failed";
+            result.error = extracted.error.empty() ? "Cannot extract preview audio" : extracted.error;
+            return result;
+        }
+        if (i == 0) {
+            result.audio_stream = extracted.stream_index;
+            result.audio_codec = extracted.codec;
+            result.audio_language = extracted.language;
+            joined.rate = extracted.pcm.rate ? extracted.pcm.rate : joined.rate;
+            joined.channels = extracted.pcm.channels ? extracted.pcm.channels : joined.channels;
+        }
+        joined.samples.insert(joined.samples.end(), extracted.pcm.samples.begin(), extracted.pcm.samples.end());
+    }
+    if (joined.samples.empty()) {
         cleanup();
         result.error_code = "preview_failed";
-        result.error = extracted.error.empty() ? "Cannot extract preview audio" : extracted.error;
+        result.error = "Preview audio is empty";
         return result;
     }
-    result.audio_stream = extracted.stream_index;
-    result.audio_codec = extracted.codec;
-    result.audio_language = extracted.language;
+    std::string write_error;
+    if (!audio::write_wav(wav, joined, write_error)) {
+        cleanup();
+        result.error_code = "preview_failed";
+        result.error = write_error;
+        return result;
+    }
     write_preview_progress(request.output, 55, "encode");
     if (!encode_wav(wav, aac, AV_CODEC_ID_AAC, 192000, error, [&](double fraction) {
             write_preview_progress(request.output, 55.0 + fraction * 30.0, "encode");
@@ -1002,6 +1218,7 @@ PreviewResult preview(const PreviewRequest &request) {
         result.error = "Cannot copy preview streams";
         return result;
     }
+    video_out->time_base = AVRational{1, 90000};
     if (!(out->oformat->flags & AVFMT_NOFILE)) {
         status = avio_open(&out->pb, request.output.c_str(), AVIO_FLAG_WRITE);
         if (status < 0) {
@@ -1021,48 +1238,49 @@ PreviewResult preview(const PreviewRequest &request) {
         result.error = "Preview header failed: " + av_message(status);
         return result;
     }
-    PacketPtr packet(av_packet_alloc());
-    if (!packet) {
-        cleanup();
-        result.error_code = "mux_failed";
-        result.error = "Cannot allocate packet";
-        return result;
-    }
     write_preview_progress(request.output, 85, "mux");
-    const double video_total =
-        video_in->duration > 0 ? static_cast<double>(video_in->duration) / AV_TIME_BASE : 0;
-    auto last_mux = std::chrono::steady_clock::now() - std::chrono::seconds(1);
-    auto pump = [&](AVFormatContext *from, int in_index, AVStream *to, bool report) -> bool {
-        while (av_read_frame(from, packet.get()) >= 0) {
-            if (packet->stream_index != in_index) {
+    double timeline = 0;
+    for (size_t i = 0; i < selected.clips.size(); ++i) {
+        if (!copy_video_clip(video_in.get(), video, out.get(), video_out, origins[i], selected.clips[i].duration,
+                             timeline, error)) {
+            cleanup();
+            result.error_code = "mux_failed";
+            result.error = error;
+            return result;
+        }
+        PreviewClip stored;
+        stored.start = origins[i];
+        stored.duration = selected.clips[i].duration;
+        result.clips.push_back(stored);
+        timeline += selected.clips[i].duration;
+        write_preview_progress(request.output, 85.0 + 14.0 * static_cast<double>(i + 1) / selected.clips.size(), "mux");
+    }
+    {
+        PacketPtr packet(av_packet_alloc());
+        if (!packet) {
+            cleanup();
+            result.error_code = "mux_failed";
+            result.error = "Cannot allocate packet";
+            return result;
+        }
+        AVStream *origin = audio_in->streams[audio];
+        while (av_read_frame(audio_in.get(), packet.get()) >= 0) {
+            if (packet->stream_index != audio) {
                 av_packet_unref(packet.get());
                 continue;
             }
-            AVStream *origin = from->streams[in_index];
-            if (report && video_total > 0 && packet->pts != AV_NOPTS_VALUE) {
-                const auto now = std::chrono::steady_clock::now();
-                if (now - last_mux >= std::chrono::milliseconds(200)) {
-                    last_mux = now;
-                    const double t = packet->pts * av_q2d(origin->time_base);
-                    write_preview_progress(request.output, 85.0 + std::min(1.0, t / video_total) * 14.0, "mux");
-                }
-            }
-            av_packet_rescale_ts(packet.get(), origin->time_base, to->time_base);
-            packet->stream_index = to->index;
+            av_packet_rescale_ts(packet.get(), origin->time_base, audio_out->time_base);
+            packet->stream_index = audio_out->index;
             packet->pos = -1;
             status = av_interleaved_write_frame(out.get(), packet.get());
             av_packet_unref(packet.get());
             if (status < 0) {
+                cleanup();
                 result.error_code = "mux_failed";
                 result.error = "Preview write failed: " + av_message(status);
-                return false;
+                return result;
             }
         }
-        return true;
-    };
-    if (!pump(video_in.get(), video, video_out, true) || !pump(audio_in.get(), audio, audio_out, false)) {
-        cleanup();
-        return result;
     }
     status = av_write_trailer(out.get());
     if (status < 0) {
@@ -1075,7 +1293,7 @@ PreviewResult preview(const PreviewRequest &request) {
     remove_file(wav);
     remove_file(aac);
     remove_file(request.output + ".progress");
-    if (video_in->duration > 0) result.duration = static_cast<double>(video_in->duration) / AV_TIME_BASE;
+    result.duration = timeline > 0 ? timeline : duration;
     result.ok = true;
     return result;
 }

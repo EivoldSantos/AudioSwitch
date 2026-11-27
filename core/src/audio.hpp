@@ -20,6 +20,9 @@ struct ExtractAudioRequest {
     int channels = kDefaultChannels;
     std::string output;
     std::function<void(double)> progress;
+    std::function<bool()> cancel;
+    double start = 0;
+    double end = -1;
 };
 
 struct ExtractAudioResult {

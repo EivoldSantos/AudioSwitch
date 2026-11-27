@@ -144,7 +144,9 @@ void save_row(const std::string &id, const std::string &status, const std::strin
     store::upsert(row, ignored);
 }
 
-json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio, json &stats) {
+bool cancel_requested(const std::string &id) { return store::peek_command(id) == "cancel"; }
+
+json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio, json &stats, const std::string &id) {
     visual::SceneRequest ref_request;
     visual::SceneRequest foreign_request;
     visual::MatchOptions options;
@@ -157,9 +159,12 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     options.keep_aspect = config.keep_aspect;
     ref_request.keep_aspect = foreign_request.keep_aspect = options.keep_aspect;
     ref_request.with_detail = options.similarity_threshold >= 0;
-    auto ref = visual::extract_scene_frames(ref_request);
+    auto keep = [&](double) { return !cancel_requested(id); };
+    auto ref = visual::extract_scene_frames(ref_request, keep);
+    if (ref.error == "cancelled") return failure("cancelled", "Cancelled");
     if (!ref.error.empty()) return failure("extract_failed", ref.error);
-    auto foreign = visual::extract_scene_frames(foreign_request);
+    auto foreign = visual::extract_scene_frames(foreign_request, keep);
+    if (foreign.error == "cancelled") return failure("cancelled", "Cancelled");
     if (!foreign.error.empty()) return failure("extract_failed", foreign.error);
     options.ref_duration = ref.duration;
     auto matched = visual::find_anchors(ref.frames, foreign.frames, options);
@@ -211,13 +216,17 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     return {{"ok", true}, {"anchors", std::move(anchors)}};
 }
 
+json cancelled_result(const std::string &id, const JobConfig &config, json &checkpoint, const char *stage) {
+    store::take_command(id);
+    save_row(id, "cancelled", stage, config, checkpoint, {});
+    return {{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"status", "cancelled"}, {"stage", stage}};
+}
+
 json halt_if_requested(const std::string &id, const JobConfig &config, json &checkpoint, const char *stage) {
-    const auto cmd = store::take_command(id);
-    if (cmd == "cancel") {
-        save_row(id, "cancelled", stage, config, checkpoint, {});
-        return {{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"status", "cancelled"}, {"stage", stage}};
-    }
+    const auto cmd = store::peek_command(id);
+    if (cmd == "cancel") return cancelled_result(id, config, checkpoint, stage);
     if (cmd == "pause") {
+        store::take_command(id);
         save_row(id, "paused", stage, config, checkpoint, {});
         return {{"schemaVersion", 1},
                 {"ok", true},
@@ -298,7 +307,10 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     ensure_dirs(work);
 
     const std::string ref_wav = join(work, "ref.wav");
-    auto extracted_ref = audio::extract_audio({config.ref, ref_index, audio::kDefaultRate, audio::kDefaultChannels, ref_wav});
+    audio::ExtractAudioRequest ref_extract{config.ref, ref_index, audio::kDefaultRate, audio::kDefaultChannels, ref_wav};
+    ref_extract.cancel = [&] { return cancel_requested(id); };
+    auto extracted_ref = audio::extract_audio(ref_extract);
+    if (extracted_ref.error == "cancelled") return cancelled_result(id, config, checkpoint, "audio");
     if (!extracted_ref.ok) return fail("extract_failed", extracted_ref.error, "audio");
     const auto ref_bounds = audio::audio_bounds_file(ref_wav, config.db_threshold);
     if (!ref_bounds.found) return fail("bounds_failed", "Reference audio bounds not found", "audio");
@@ -310,8 +322,11 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     int track_n = 0;
     for (const auto &track : foreign_chosen.tracks) {
         const std::string wav = join(work, "foreign-" + std::to_string(track_n++) + ".wav");
-        auto extracted = audio::extract_audio(
-            {config.foreign, track.stream_index, audio::kDefaultRate, audio::kDefaultChannels, wav});
+        audio::ExtractAudioRequest foreign_extract{config.foreign, track.stream_index, audio::kDefaultRate,
+                                                  audio::kDefaultChannels, wav};
+        foreign_extract.cancel = [&] { return cancel_requested(id); };
+        auto extracted = audio::extract_audio(foreign_extract);
+        if (extracted.error == "cancelled") return cancelled_result(id, config, checkpoint, "audio");
         if (!extracted.ok) return fail("extract_failed", extracted.error, "audio");
         const auto bounds = audio::audio_bounds_file(wav, config.db_threshold);
         if (!bounds.found) return fail("bounds_failed", "Foreign audio bounds not found", "audio");
@@ -321,6 +336,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         }
         foreign_wavs.emplace_back(track, wav);
     }
+    if (auto halt = halt_if_requested(id, config, checkpoint, "audio"); halt.contains("status")) return halt;
 
     json anchors = json::array();
     json stats;
@@ -334,9 +350,12 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
             anchors = cached.anchors;
             checkpoint["cache"] = "hit";
         } else {
-            auto found = visual_anchors(config, audio_bounds, stats);
-            if (found["ok"] != true) return fail(found["error"]["code"].get<std::string>().c_str(),
-                                                 found["error"]["message"].get<std::string>(), "matching");
+            auto found = visual_anchors(config, audio_bounds, stats, id);
+            if (found["ok"] != true) {
+                const auto code = found["error"]["code"].get<std::string>();
+                if (code == "cancelled") return cancelled_result(id, config, checkpoint, "matching");
+                return fail(code.c_str(), found["error"]["message"].get<std::string>(), "matching");
+            }
             anchors = found["anchors"];
             std::string cache_error;
             cache::save_anchors(config, anchors, cache_error);
@@ -496,6 +515,7 @@ json enqueue_job(JobConfig config) {
     }
     const std::string id = make_id(config);
     config.job_id = id;
+    store::allow_write(id);
     json checkpoint = json::object();
     save_row(id, "queued", "queued", config, checkpoint, {});
     return {{"schemaVersion", 1},

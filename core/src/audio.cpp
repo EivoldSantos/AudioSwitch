@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 
 extern "C" {
@@ -383,14 +384,36 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
     if (stream->duration > 0) total = stream->duration * av_q2d(stream->time_base);
     else if (input->duration > 0) total = static_cast<double>(input->duration) / AV_TIME_BASE;
     auto last_report = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    auto aborted = false;
+    auto should_stop = [&] {
+        if (request.cancel && request.cancel()) {
+            aborted = true;
+            return true;
+        }
+        return false;
+    };
     auto report = [&](double fraction) {
+        if (should_stop()) return;
         if (!request.progress) return;
         const auto now = std::chrono::steady_clock::now();
         if (fraction < 1 && now - last_report < std::chrono::milliseconds(200)) return;
         last_report = now;
         request.progress(std::min(1.0, std::max(0.0, fraction)));
     };
+    if (should_stop()) {
+        result.error = "cancelled";
+        return result;
+    }
     if (request.progress) request.progress(0);
+
+    const double clip_start = request.start > 0 ? request.start : 0;
+    const double clip_end = request.end > clip_start ? request.end : -1;
+    if (clip_start > 0) {
+        const int64_t ts = static_cast<int64_t>(clip_start / av_q2d(stream->time_base));
+        av_seek_frame(input.get(), index, ts, AVSEEK_FLAG_BACKWARD);
+        avcodec_flush_buffers(codec.get());
+    }
+    double first_pts = std::numeric_limits<double>::quiet_NaN();
 
     auto convert = [&](const AVFrame *decoded) {
         const int out_samples =
@@ -406,12 +429,36 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
     };
 
     while (av_read_frame(input.get(), packet.get()) >= 0) {
+        if (should_stop()) {
+            av_packet_unref(packet.get());
+            result.error = "cancelled";
+            return result;
+        }
         if (packet->stream_index != index) {
             av_packet_unref(packet.get());
             continue;
         }
-        if (total > 0 && packet->pts != AV_NOPTS_VALUE) {
+        const double packet_time =
+            packet->pts != AV_NOPTS_VALUE ? packet->pts * av_q2d(stream->time_base) : -1;
+        if (packet_time >= 0) {
+            if (std::isnan(first_pts)) first_pts = packet_time;
+            if (clip_end > 0 && packet_time >= clip_end) {
+                av_packet_unref(packet.get());
+                break;
+            }
+            if (clip_end > clip_start) {
+                const double span = clip_end - clip_start;
+                report(std::min(1.0, std::max(0.0, (packet_time - clip_start) / span)));
+            } else if (total > 0) {
+                report(packet_time / total);
+            }
+        } else if (total > 0 && packet->pts != AV_NOPTS_VALUE) {
             report((packet->pts * av_q2d(stream->time_base)) / total);
+        }
+        if (aborted) {
+            av_packet_unref(packet.get());
+            result.error = "cancelled";
+            return result;
         }
         if (avcodec_send_packet(codec.get(), packet.get()) >= 0) {
             while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
@@ -428,6 +475,25 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
     }
     convert(nullptr);
     report(1);
+
+    if (clip_start > 0 && !std::isnan(first_pts) && first_pts < clip_start && result.pcm.rate > 0) {
+        const int64_t drop = static_cast<int64_t>(std::llround((clip_start - first_pts) * result.pcm.rate));
+        const int64_t frames = result.pcm.frames();
+        if (drop > 0 && drop < frames) {
+            const size_t offset = static_cast<size_t>(drop * result.pcm.channels);
+            result.pcm.samples.erase(result.pcm.samples.begin(), result.pcm.samples.begin() + static_cast<std::ptrdiff_t>(offset));
+        }
+    }
+    if (clip_end > clip_start && result.pcm.rate > 0) {
+        const int64_t want = std::max<int64_t>(1, std::llround((clip_end - clip_start) * result.pcm.rate));
+        const int64_t have = result.pcm.frames();
+        const size_t want_samples = static_cast<size_t>(want * result.pcm.channels);
+        if (have > want) {
+            result.pcm.samples.resize(want_samples);
+        } else if (have < want) {
+            result.pcm.samples.resize(want_samples, 0);
+        }
+    }
 
     if (!request.output.empty()) {
         std::string write_error;

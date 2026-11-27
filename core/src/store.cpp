@@ -3,6 +3,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 
 #include "sqlite3.h"
 
@@ -14,6 +15,12 @@ sqlite3 *g_db = nullptr;
 std::string g_path;
 std::mutex g_cmd_lock;
 std::map<std::string, std::string> g_commands;
+std::set<std::string> g_deleted;
+
+bool is_deleted(const std::string &id) {
+    std::lock_guard<std::mutex> lock(g_cmd_lock);
+    return g_deleted.count(id) != 0;
+}
 
 bool exec(const char *sql, std::string &error) {
     char *message = nullptr;
@@ -73,6 +80,7 @@ void close() {
 }
 
 bool upsert(const JobRow &row, std::string &error) {
+    if (is_deleted(row.id)) return true;
     std::lock_guard<std::mutex> lock(g_lock);
     if (!g_db) {
         error = "Store is closed";
@@ -135,6 +143,32 @@ bool load(const std::string &id, JobRow &row) {
     return true;
 }
 
+bool remove(const std::string &id, std::string &error) {
+    {
+        std::lock_guard<std::mutex> lock(g_cmd_lock);
+        g_deleted.insert(id);
+        g_commands[id] = "cancel";
+    }
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (!g_db) {
+        error = "Store is closed";
+        return false;
+    }
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(g_db, "DELETE FROM jobs WHERE id=?;", -1, &stmt, nullptr) != SQLITE_OK) {
+        error = sqlite3_errmsg(g_db);
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
+    const int status = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (status != SQLITE_DONE) {
+        error = sqlite3_errmsg(g_db);
+        return false;
+    }
+    return true;
+}
+
 std::vector<JobRow> list() {
     std::lock_guard<std::mutex> lock(g_lock);
     std::vector<JobRow> rows;
@@ -170,7 +204,7 @@ std::vector<std::string> recover_interrupted() {
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(g_db,
                        "SELECT id, output, status FROM jobs WHERE status IN "
-                       "('analyzing','rendering','publishing','queued_render');",
+                       "('analyzing','rendering','publishing','queued_render','cancelling');",
                        -1, &stmt, nullptr);
     auto text = [](sqlite3_stmt *s, int col) {
         const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(s, col));
@@ -219,6 +253,18 @@ std::string take_command(const std::string &id) {
     auto value = found->second;
     g_commands.erase(found);
     return value;
+}
+
+std::string peek_command(const std::string &id) {
+    std::lock_guard<std::mutex> lock(g_cmd_lock);
+    const auto found = g_commands.find(id);
+    return found == g_commands.end() ? std::string() : found->second;
+}
+
+void allow_write(const std::string &id) {
+    std::lock_guard<std::mutex> lock(g_cmd_lock);
+    g_deleted.erase(id);
+    g_commands.erase(id);
 }
 
 json row_json(const JobRow &row) {

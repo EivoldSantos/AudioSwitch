@@ -118,9 +118,25 @@ extern "C" char *as_preview(const char *request_json) {
         if (request.contains("audioStream") && request["audioStream"].is_number()) {
             body.audio_stream = request["audioStream"].get<int>();
         }
+        if (request.contains("subtitle") && request["subtitle"].is_string()) {
+            body.subtitle = request["subtitle"].get<std::string>();
+        }
+        if (request.contains("speechStart") && request["speechStart"].is_number()) {
+            body.speech_start = request["speechStart"].get<double>();
+        }
+        if (request.contains("speechEnd") && request["speechEnd"].is_number()) {
+            body.speech_end = request["speechEnd"].get<double>();
+        }
+        if (request.contains("dbThreshold") && request["dbThreshold"].is_number()) {
+            body.db_threshold = request["dbThreshold"].get<double>();
+        }
         auto result = mux::preview(body);
         if (!result.ok) {
             return failure(result.error_code.empty() ? "preview_failed" : result.error_code.c_str(), result.error);
+        }
+        json clips = json::array();
+        for (const auto &clip : result.clips) {
+            clips.push_back({{"start", clip.start}, {"duration", clip.duration}});
         }
         return json{{"schemaVersion", 1},
                     {"ok", true},
@@ -128,6 +144,7 @@ extern "C" char *as_preview(const char *request_json) {
                     {"duration", result.duration},
                     {"audioStream", result.audio_stream},
                     {"audioCodec", result.audio_codec},
-                    {"audioLanguage", result.audio_language}};
+                    {"audioLanguage", result.audio_language},
+                    {"clips", std::move(clips)}};
     });
 }

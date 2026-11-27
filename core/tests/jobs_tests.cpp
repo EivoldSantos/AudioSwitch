@@ -199,11 +199,45 @@ static void test_store_recover() {
     fs::remove_all(root);
 }
 
+static void test_store_remove() {
+    const fs::path root = fs::temp_directory_path() / "audioswitch_jobs_delete";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const auto db = (root / "jobs.db").string();
+    auto opened = store::open(db);
+    CHECK(opened.ok);
+    store::JobRow row;
+    row.id = "gone";
+    row.status = "completed";
+    row.stage = "done";
+    row.config = "{\"output\":\"out.mkv\"}";
+    row.output = (root / "out.mkv").string();
+    std::string error;
+    CHECK(store::upsert(row, error));
+    CHECK(store::remove("gone", error));
+    store::JobRow missing;
+    CHECK(!store::load("gone", missing));
+    CHECK(store::list().empty());
+    row.status = "cancelled";
+    CHECK(store::upsert(row, error));
+    CHECK(!store::load("gone", missing));
+    CHECK(store::take_command("gone") == "cancel");
+    store::allow_write("gone");
+    CHECK(store::upsert(row, error));
+    CHECK(store::load("gone", missing));
+    CHECK(missing.status == "cancelled");
+    store::close();
+    fs::remove_all(root);
+}
+
 static void test_store_control() {
     store::request_command("job-a", "pause");
+    CHECK(store::peek_command("job-a") == "pause");
     CHECK(store::take_command("job-a") == "pause");
     CHECK(store::take_command("job-a").empty());
+    CHECK(store::peek_command("job-a").empty());
     store::request_command("job-a", "cancel");
+    CHECK(store::peek_command("job-a") == "cancel");
     CHECK(store::take_command("job-a") == "cancel");
 }
 
@@ -213,6 +247,7 @@ int main() {
     test_pairing_directories();
     test_cache_roundtrip();
     test_store_recover();
+    test_store_remove();
     test_store_control();
     if (failures) {
         std::printf("%d verificacao(oes) falharam\n", failures);

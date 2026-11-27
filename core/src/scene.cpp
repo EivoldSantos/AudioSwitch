@@ -382,10 +382,12 @@ private:
             if (status == AVERROR_EOF) break;
             if (status < 0) return fail("Read failed: " + av_message(status));
             if (packet->stream_index == stream_->index) {
-                if (progress_ && total > 0 && packet->pts != AV_NOPTS_VALUE) {
+                double fraction = 0.0;
+                if (total > 0 && packet->pts != AV_NOPTS_VALUE) {
                     const double position = static_cast<double>(packet->pts) * av_q2d(stream_->time_base);
-                    if (!progress_(std::min(1.0, std::max(0.0, position / total)))) return fail("cancelled");
+                    fraction = std::min(1.0, std::max(0.0, position / total));
                 }
+                if (progress_ && !progress_(fraction)) return fail("cancelled");
                 const bool ok = decode(packet.get());
                 av_packet_unref(packet.get());
                 if (!ok) return false;

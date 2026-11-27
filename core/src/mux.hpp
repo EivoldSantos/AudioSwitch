@@ -68,11 +68,20 @@ MuxResult mux(const MuxRequest &request);
 ExtractSyncedResult extract_synced(const ExtractSyncedRequest &request);
 json inspect_media(const std::string &path);
 
+struct PreviewClip {
+    double start = 0;
+    double duration = 10;
+};
+
 struct PreviewRequest {
     std::string path;
     std::string output;
     std::string audio;
     int audio_stream = -1;
+    std::string subtitle;
+    double speech_start = 0;
+    double speech_end = 0;
+    double db_threshold = -40;
 };
 
 struct PreviewResult {
@@ -84,6 +93,7 @@ struct PreviewResult {
     int audio_stream = -1;
     std::string audio_codec;
     std::string audio_language;
+    std::vector<PreviewClip> clips;
 };
 
 PreviewResult preview(const std::string &source, const std::string &output);

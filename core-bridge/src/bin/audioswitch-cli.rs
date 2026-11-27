@@ -171,6 +171,7 @@ fn json_command(command: &str, source: &str) -> ExitCode {
         "job-control" => audioswitch_core::job_control(&request),
         "job-save" => audioswitch_core::job_save(&request),
         "job-enqueue" => audioswitch_core::job_enqueue(&request),
+        "job-delete" => audioswitch_core::job_delete(&request),
         "batch-scan" => audioswitch_core::batch_scan(&request),
         "store-open" => audioswitch_core::store_open(&request),
         "job-status" => audioswitch_core::job_status(&request),

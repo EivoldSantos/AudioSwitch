@@ -105,14 +105,25 @@ extern "C" char *as_job_control(const char *request_json) {
         }
         store::request_command(id, action);
         store::JobRow row;
+        std::string status;
         if (store::load(id, row)) {
-            if (row.status == "queued" || row.status == "paused") {
-                row.status = action == "cancel" ? "cancelled" : "paused";
+            status = row.status;
+            if (action == "cancel") {
+                if (row.status == "queued" || row.status == "paused" || row.status == "interrupted") {
+                    row.status = "cancelled";
+                } else if (row.status == "analyzing" || row.status == "rendering" || row.status == "publishing") {
+                    row.status = "cancelling";
+                }
+            } else if (action == "pause" && row.status == "queued") {
+                row.status = "paused";
+            }
+            if (row.status != status) {
                 std::string error;
                 store::upsert(row, error);
+                status = row.status;
             }
         }
-        return json{{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"action", action}};
+        return json{{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"action", action}, {"status", status}};
     });
 }
 
@@ -122,6 +133,25 @@ extern "C" char *as_job_enqueue(const char *request_json) {
         if (request.contains("ok") && request["ok"] == false) return request;
         if (request.contains("path") && !request.contains("dbPath")) request["dbPath"] = request["path"];
         return job::enqueue_job(job_config_from_json(request));
+    });
+}
+
+extern "C" char *as_job_delete(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("path")) store::open(request["path"].get<std::string>());
+        const auto id = request.at("id").get<std::string>();
+        store::JobRow row;
+        const bool existed = store::load(id, row);
+        std::string error;
+        if (!store::remove(id, error)) return failure("store_failed", error);
+        json body = {{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"deleted", true}};
+        if (existed) {
+            json listed = store::row_json(row);
+            body["output"] = listed["output"];
+            body["config"] = listed["config"];
+        }
+        return body;
     });
 }
 
