@@ -1,5 +1,6 @@
 import { defaultConfig, defaultPrefs, type JobConfig, type Locale, type Mode, type Prefs, type QueueItem, type SavedProject } from "./types";
 
+const SCHEMA = 2;
 const keys = {
   locale: "audioswitch.locale",
   mode: "audioswitch.mode",
@@ -7,16 +8,42 @@ const keys = {
   draft: "audioswitch.draft",
   projects: "audioswitch.projects",
   queue: "audioswitch.queue",
+  schema: "audioswitch.schema",
 };
 
 function read<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
   } catch {
     return fallback;
   }
 }
+
+function write(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* quota or private mode */
+  }
+}
+
+function migrate(): void {
+  const current = Number(localStorage.getItem(keys.schema) || "1");
+  if (current === SCHEMA) return;
+  if (current < 2) {
+    const draft = read<Partial<JobConfig>>(keys.draft, {});
+    if (draft && typeof draft === "object") write(keys.draft, { ...defaultConfig(), ...draft, schemaVersion: 1 });
+  }
+  try {
+    localStorage.setItem(keys.schema, String(SCHEMA));
+  } catch {
+    /* ignore */
+  }
+}
+
+migrate();
 
 export function loadLocale(): Locale | null {
   const value = localStorage.getItem(keys.locale);
@@ -24,7 +51,11 @@ export function loadLocale(): Locale | null {
 }
 
 export function saveLocale(locale: Locale): void {
-  localStorage.setItem(keys.locale, locale);
+  try {
+    localStorage.setItem(keys.locale, locale);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function loadMode(): Mode {
@@ -32,15 +63,20 @@ export function loadMode(): Mode {
 }
 
 export function saveMode(mode: Mode): void {
-  localStorage.setItem(keys.mode, mode);
+  try {
+    localStorage.setItem(keys.mode, mode);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function loadPrefs(): Prefs {
-  return { ...defaultPrefs(), ...read(keys.prefs, {}) };
+  const stored = read<Partial<Prefs>>(keys.prefs, {});
+  return { ...defaultPrefs(), ...stored };
 }
 
 export function savePrefs(prefs: Prefs): void {
-  localStorage.setItem(keys.prefs, JSON.stringify(prefs));
+  write(keys.prefs, prefs);
 }
 
 export function loadDraft(): JobConfig {
@@ -49,21 +85,33 @@ export function loadDraft(): JobConfig {
 }
 
 export function saveDraft(config: JobConfig): void {
-  localStorage.setItem(keys.draft, JSON.stringify(config));
+  write(keys.draft, config);
 }
 
 export function loadProjects(): SavedProject[] {
-  return read(keys.projects, []);
+  const stored = read<SavedProject[]>(keys.projects, []);
+  return Array.isArray(stored) ? stored.filter((item) => item && typeof item.id === "string" && item.config) : [];
 }
 
 export function saveProjects(projects: SavedProject[]): void {
-  localStorage.setItem(keys.projects, JSON.stringify(projects));
+  write(keys.projects, projects);
 }
 
 export function loadQueue(): QueueItem[] {
-  return read(keys.queue, []);
+  const stored = read<QueueItem[]>(keys.queue, []);
+  return Array.isArray(stored) ? stored.filter((item) => item && typeof item.id === "string") : [];
 }
 
 export function saveQueue(items: QueueItem[]): void {
-  localStorage.setItem(keys.queue, JSON.stringify(items));
+  write(keys.queue, items);
+}
+
+export function resetBrokenStorage(): void {
+  for (const key of Object.values(keys)) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      /* ignore */
+    }
+  }
 }

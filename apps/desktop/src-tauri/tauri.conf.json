@@ -10,10 +10,10 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "AudioSwitch", "width": 1280, "height": 840 }],
+    "windows": [{ "label": "main", "title": "AudioSwitch", "width": 1280, "height": 840, "minWidth": 1024, "minHeight": 700 }],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data: asset: http://asset.localhost; media-src 'self' asset: http://asset.localhost blob:; asset-src 'self' asset: http://asset.localhost",
-      "assetProtocol": { "enable": true, "scope": ["**"] }
+      "assetProtocol": { "enable": true, "scope": ["$APPDATA/**", "$APPLOCALDATA/**", "$APPCONFIG/**"] }
     }
   },
   "bundle": {

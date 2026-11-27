@@ -24,12 +24,48 @@ export function Kebab({
       aria-label={label}
       aria-haspopup="menu"
       aria-expanded={open}
+      aria-controls={`kebab-menu-${id}`}
       onClick={(event) => {
         event.stopPropagation();
         setOpenId(open ? null : id);
       }}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowDown" || event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          setOpenId(id);
+          requestAnimationFrame(() => {
+            const first = document.querySelector<HTMLElement>(`#kebab-menu-${CSS.escape(id)} [role="menuitem"]:not([disabled])`);
+            first?.focus();
+          });
+        }
+        if (event.key === "Escape") setOpenId(null);
+      }}
     >⋯</button>
-    {open && <div className="kebab-menu" role="menu">{children}</div>}
+    {open && <div
+      id={`kebab-menu-${id}`}
+      className="kebab-menu"
+      role="menu"
+      onKeyDown={(event) => {
+        const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'));
+        const index = items.indexOf(document.activeElement as HTMLElement);
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          items[(index + 1) % items.length]?.focus();
+        } else if (event.key === "ArrowUp") {
+          event.preventDefault();
+          items[(index - 1 + items.length) % items.length]?.focus();
+        } else if (event.key === "Home") {
+          event.preventDefault();
+          items[0]?.focus();
+        } else if (event.key === "End") {
+          event.preventDefault();
+          items[items.length - 1]?.focus();
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          setOpenId(null);
+        }
+      }}
+    >{children}</div>}
   </div>;
 }
 
@@ -49,7 +85,7 @@ export function ConfirmJobDelete({
   onConfirm: (deleteOutput: boolean) => void;
 }) {
   const [deleteOutput, setDeleteOutput] = useState(Boolean(output));
-  return <div className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-job-title" onClick={onCancel}>
+  return <dialog className="modal" open role="dialog" aria-modal="true" aria-labelledby="delete-job-title" onClick={onCancel} onCancel={onCancel}>
     <section className="panel" onClick={(event) => event.stopPropagation()}>
       <h2 id="delete-job-title">{copy.queue.deleteJobTitle}</h2>
       <p>{copy.queue.deleteJobBody}</p>
@@ -64,7 +100,7 @@ export function ConfirmJobDelete({
         <button type="button" className="danger" onClick={() => onConfirm(Boolean(output) && deleteOutput)}>{copy.queue.deleteJob}</button>
       </div>
     </section>
-  </div>;
+  </dialog>;
 }
 
 export function Notice({ kind, text, locale }: { kind: "error" | "warning" | "info" | "unavailable"; text: string; locale?: "pt" | "en" }) {

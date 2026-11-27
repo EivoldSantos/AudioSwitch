@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { setDropHandler } from "../drops";
-import { listMediaFiles, pathStat, pickFile, pickFolder, probeMedia, startJob } from "../engine";
+import { listMediaFiles, pathStat, pickFile, pickFolder, pickSave, probeMedia, startJob } from "../engine";
 import { t } from "../i18n";
 import { pairEpisodeFiles, type PairPreview } from "../pairing";
 import { useApp } from "../state";
@@ -16,7 +16,9 @@ export function NewJob() {
   const hover = useRef<"ref" | "foreign" | "subtitle" | "output" | null>(null);
   const [batch, setBatch] = useState<PairPreview | null>(null);
   const [collision, setCollision] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const firstError = useRef<HTMLParagraphElement>(null);
+  const probeGen = useRef(0);
 
   useEffect(() => {
     if (!app.config.output) return;
@@ -36,23 +38,26 @@ export function NewJob() {
   }, [app.config.kind, app.config.refDir, app.config.foreignDir]);
 
   async function inspect(role: "ref" | "foreign", path: string) {
+    const gen = ++probeGen.current;
     app.setBusy(copy.wizard.reading);
     app.clearNotice();
     try {
       const result = await probeMedia(path);
+      if (gen !== probeGen.current) return;
       if (role === "ref") app.setProbeRef(result);
       else app.setProbeForeign(result);
       if (!result.ok) app.say({ kind: "error", text: result.error.message });
     } catch (error) {
+      if (gen !== probeGen.current) return;
       app.say({ kind: "error", text: String(error) });
     } finally {
-      app.setBusy("");
+      if (gen === probeGen.current) app.setBusy("");
     }
   }
 
   async function choose(role: "ref" | "foreign" | "subtitle" | "output") {
     if (role === "output") {
-      const path = await pickFile(VIDEO);
+      const path = await pickSave(app.config.output || suggestOutput(app.config.ref), VIDEO);
       if (path) app.patch({ output: path });
       return;
     }
@@ -135,10 +140,15 @@ export function NewJob() {
   }
 
   async function engineAction(label: string, go: "diagnostics" | "queue", extra?: Partial<JobConfig>) {
-    if (errors.length) {
+    if (errors.length || submitting) {
       firstError.current?.focus();
       return;
     }
+    if (app.config.kind === "single" && collision && !app.config.overwrite) {
+      app.say({ kind: "error", text: copy.wizard.collision });
+      return;
+    }
+    setSubmitting(true);
     app.setBusy(label);
     try {
       const result = await startJob({ ...app.config, ...extra });
@@ -153,6 +163,7 @@ export function NewJob() {
     } catch (error) {
       app.say({ kind: "error", text: String(error) });
     } finally {
+      setSubmitting(false);
       app.setBusy("");
     }
   }
@@ -251,6 +262,7 @@ export function NewJob() {
           <button type="button" onClick={() => void choose("output")}>{copy.common.browse}</button>
         </div>
         {collision && <Notice kind="warning" text={copy.wizard.collision} locale={app.locale ?? "pt"} />}
+        {app.config.kind === "single" && collision && <label className="check"><input type="checkbox" checked={app.config.overwrite} onChange={(e) => app.patch({ overwrite: e.target.checked })} /> {copy.wizard.overwrite}</label>}
       </section>}
       <section className="panel">
         <h2>{copy.wizard.essential}</h2>
@@ -323,8 +335,8 @@ export function NewJob() {
         {advanced && <div><dt>{copy.mode.advanced}</dt><dd>{copy.mode.pro}</dd></div>}
       </dl>
       <div className="actions">
-        <button type="button" className="primary" onClick={() => void engineAction(copy.wizard.analyze, "diagnostics", { reviewBeforeRender: true })}>{copy.wizard.analyze}</button>
-        <button type="button" className="primary" onClick={() => void engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue, "queue")}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
+        <button type="button" className="primary" disabled={submitting} onClick={() => void engineAction(copy.wizard.analyze, "diagnostics", { reviewBeforeRender: true })}>{copy.wizard.analyze}</button>
+        <button type="button" className="primary" disabled={submitting} onClick={() => void engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue, "queue")}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
         <button type="button" onClick={() => { app.saveProject(); app.addDraftToQueue(); }}>{copy.wizard.saveDraft}</button>
       </div>
     </section>}

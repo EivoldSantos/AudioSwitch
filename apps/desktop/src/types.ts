@@ -90,6 +90,7 @@ export type JobConfig = {
   lowMemory: boolean;
   maxWorkers: number;
   reviewBeforeRender: boolean;
+  displayId?: string;
 };
 
 export type Prefs = {
@@ -146,6 +147,10 @@ export type JobCheckpoint = {
   segments?: Segment[];
   audio?: { refStart: number; refEnd: number; foreignStart: number; foreignEnd: number };
   cache?: string;
+  clips?: { start: number; duration: number }[];
+  published?: boolean;
+  warnings?: { code?: string; message?: string }[];
+  profile?: { totalMs?: number; stages?: Record<string, number> };
 };
 
 export type QueueItem = {

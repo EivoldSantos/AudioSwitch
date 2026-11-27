@@ -11,6 +11,7 @@ import { NewJob } from "./screens/new-job";
 import { Projects } from "./screens/projects";
 import { Queue } from "./screens/queue";
 import { Settings } from "./screens/settings";
+import { ErrorBoundary } from "./error-boundary";
 import { AppProvider, useApp } from "./state";
 import { fileName, type Screen } from "./types";
 import { Notice } from "./widgets";
@@ -138,4 +139,4 @@ function Root() {
   return <Shell />;
 }
 
-createRoot(document.getElementById("root")!).render(<AppProvider><Root /></AppProvider>);
+createRoot(document.getElementById("root")!).render(<ErrorBoundary><AppProvider><Root /></AppProvider></ErrorBoundary>);

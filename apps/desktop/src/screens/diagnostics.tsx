@@ -3,6 +3,7 @@ import { approveReview, cancelJob, generatePreview, jobStatus, listPreviewTracks
 import { t } from "../i18n";
 import { useApp } from "../state";
 import { fileName, formatTimecode, stageProgress, type Anchor, type Envelope, type JobStatus, type Segment } from "../types";
+import { previewToRef, refToPreview, referenceSpan, type PreviewClip } from "../preview-map";
 import { Field } from "../widgets";
 
 type PreviewOk = Envelope & { output?: string; duration?: number; audioLanguage?: string; audioCodec?: string };
@@ -45,11 +46,13 @@ export function Diagnostics() {
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewPct, setPreviewPct] = useState(0);
   const [previewStage, setPreviewStage] = useState("");
+  const [clips, setClips] = useState<PreviewClip[]>([]);
+  const dirtyRef = useRef(false);
 
   const jobId = app.activeJobId || app.queue.find((item) => item.native)?.id || "";
   const job = app.queue.find((item) => item.id === jobId);
   const selectedAnchor = selected !== null ? anchors[selected] : undefined;
-  const maxTime = duration || Math.max(0, ...segments.map((item) => item.refEnd), ...anchors.map((item) => item.ref), 1);
+  const maxTime = referenceSpan(clips) || Math.max(0, ...segments.map((item) => item.refEnd), ...anchors.map((item) => item.ref), duration, 1);
   const queueStatus: Record<JobStatus, string> = {
     draft: copy.queue.draft,
     queued: copy.queue.queued,
@@ -91,7 +94,7 @@ export function Diagnostics() {
     setJobStatusLabel(String(result.status ?? ""));
     const nextAnchors = asAnchors(result.checkpoint?.anchors);
     const nextSegments = asSegments(result.checkpoint?.segments);
-    setAnchors((current) => current.length && undo.length ? current : nextAnchors);
+    if (!dirtyRef.current) setAnchors(nextAnchors);
     setSegments(nextSegments);
   }
 
@@ -135,6 +138,10 @@ export function Diagnostics() {
       if (cancelled || generatingRef.current) return generatingRef.current;
       if (peeked.ready && peeked.output) {
         setSrc(previewUrl(String(peeked.output)));
+        const nextClips = Array.isArray((peeked as { clips?: PreviewClip[] }).clips)
+          ? ((peeked as { clips?: PreviewClip[] }).clips ?? [])
+          : [];
+        if (nextClips.length) setClips(nextClips);
         setPreviewBusy(false);
         setPreviewStage("");
         return true;
@@ -197,10 +204,12 @@ export function Diagnostics() {
   function seekTo(time: number) {
     const video = videoRef.current;
     setPlayhead(time);
-    if (video && Number.isFinite(video.duration)) video.currentTime = Math.min(time, video.duration);
+    const previewTime = clips.length ? refToPreview(time, clips) : time;
+    if (video && Number.isFinite(video.duration)) video.currentTime = Math.min(previewTime, video.duration);
   }
 
   function commitAnchors(next: Anchor[]) {
+    dirtyRef.current = true;
     setUndo((stack) => [...stack, anchors]);
     setAnchors(next);
   }
@@ -240,8 +249,9 @@ export function Diagnostics() {
       });
     }, 250);
     try {
-      const result = await generatePreview(jobId, audio) as PreviewOk;
+      const result = await generatePreview(jobId, audio) as PreviewOk & { clips?: PreviewClip[] };
       setPreviewPct(100);
+      if (Array.isArray(result.clips) && result.clips.length) setClips(result.clips);
       let output = typeof result.output === "string" ? result.output : "";
       if (!result.ok || !output) {
         const peeked = await peekPreview(jobId, audio);
@@ -287,6 +297,7 @@ export function Diagnostics() {
     const result = await recalculateReview(jobId, anchors);
     if (!(await report(copy.diagnostics.recalculate, result))) return;
     const saved = result as StatusOk;
+    dirtyRef.current = false;
     setAnchors(asAnchors(saved.checkpoint?.anchors));
     setSegments(asSegments(saved.checkpoint?.segments));
     log("info", copy.diagnostics.recalculate);
@@ -371,7 +382,10 @@ export function Diagnostics() {
           playsInline
           preload="metadata"
           controlsList="nodownload noremoteplayback"
-          onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
+          onTimeUpdate={(event) => {
+            const time = event.currentTarget.currentTime;
+            setPlayhead(clips.length ? previewToRef(time, clips) : time);
+          }}
           onLoadedMetadata={(event) => {
             setDuration(event.currentTarget.duration || duration);
             event.currentTarget.muted = false;
@@ -392,7 +406,7 @@ export function Diagnostics() {
       <h2>{copy.diagnostics.timeline}</h2>
       <div className="timeline" role="img" aria-label={copy.diagnostics.timeline}>
         {segments.map((item) => <span key={item.index} className="seg" style={{ left: `${(item.refStart / maxTime) * 100}%`, width: `${Math.max(0.4, ((item.refEnd - item.refStart) / maxTime) * 100)}%` }} />)}
-        {anchors.map((item, index) => <button key={`${item.ref}-${index}`} type="button" className="anchor-mark" style={{ left: `${(item.ref / maxTime) * 100}%` }} aria-label={formatTimecode(item.ref)} onClick={() => { setSelected(index); seekTo(item.ref); }} />)}
+        {anchors.map((item, index) => <button key={item.refFrame || `${item.origin ?? "a"}-${item.ref}-${item.foreign}`} type="button" className="anchor-mark" style={{ left: `${(item.ref / maxTime) * 100}%` }} aria-label={formatTimecode(item.ref)} onClick={() => { setSelected(index); seekTo(item.ref); }} />)}
         <span className="playhead" style={{ left: `${pct}%` }} />
       </div>
       <h3>{copy.diagnostics.tabular}</h3>
@@ -416,7 +430,7 @@ export function Diagnostics() {
           <thead><tr><th>{copy.diagnostics.origin}</th><th>{copy.diagnostics.refTime}</th><th>{copy.diagnostics.foreignTime}</th><th>{copy.diagnostics.score}</th><th>{copy.diagnostics.state}</th></tr></thead>
           <tbody>
             {anchors.length === 0 && <tr><td colSpan={5}>{copy.diagnostics.emptyAnchors}</td></tr>}
-            {anchors.map((item, index) => <tr key={`${item.ref}-${index}`} className={selected === index ? "selected" : undefined} tabIndex={0} onClick={() => { setSelected(index); seekTo(item.ref); }}>
+            {anchors.map((item, index) => <tr key={item.refFrame || `${item.origin ?? "a"}-${item.ref}-${item.foreign}`} className={selected === index ? "selected" : undefined} tabIndex={0} onClick={() => { setSelected(index); seekTo(item.ref); }}>
               <td>{item.origin ?? "visual"}</td>
               <td><input type="number" step="0.01" value={item.ref} onChange={(e) => {
                 const next = anchors.slice();

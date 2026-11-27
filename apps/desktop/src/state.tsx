@@ -67,12 +67,14 @@ function asStatus(value: unknown): JobStatus {
 
 function fromNative(row: Record<string, unknown>): QueueItem {
   const config = { ...defaultConfig(), ...((row.config as Partial<JobConfig>) ?? {}) };
+  const display = typeof config.displayId === "string" ? config.displayId : "";
+  const created = row.createdAt ? new Date(Number(row.createdAt) * 1000).toISOString() : "";
   return {
     id: String(row.id ?? ""),
-    name: fileName(config.output || config.ref) || String(row.id ?? ""),
+    name: display || fileName(config.output || config.ref) || String(row.id ?? ""),
     status: asStatus(row.status),
     stage: String(row.stage ?? ""),
-    createdAt: "",
+    createdAt: created,
     config,
     error: row.error ? String(row.error) : "",
     output: row.output ? String(row.output) : "",
@@ -139,7 +141,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     void refreshJobs();
     let unlisten: (() => void) | undefined;
     void onJobEvent(() => { void refreshJobs(); }).then((fn) => { unlisten = fn ?? undefined; });
-    const timer = window.setInterval(() => { void refreshJobs(); }, 1000);
+    const timer = window.setInterval(() => { void refreshJobs(); }, 8000);
     return () => {
       window.clearInterval(timer);
       unlisten?.();

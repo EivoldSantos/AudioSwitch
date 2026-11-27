@@ -57,9 +57,12 @@ export async function pickFolder(): Promise<string | null> {
   return typeof value === "string" ? value : null;
 }
 
-export async function pickSave(defaultPath?: string): Promise<string | null> {
+export async function pickSave(defaultPath?: string, filters?: { name: string; extensions: string[] }[]): Promise<string | null> {
   if (!isTauri()) return null;
-  const value = await save({ defaultPath, filters: [{ name: "JSON", extensions: ["json"] }] });
+  const value = await save({
+    defaultPath,
+    filters: filters ?? [{ name: "JSON", extensions: ["json"] }],
+  });
   return typeof value === "string" ? value : null;
 }
 

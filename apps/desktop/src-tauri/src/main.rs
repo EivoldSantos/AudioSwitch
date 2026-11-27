@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -13,6 +13,25 @@ const VIDEO_EXT: &[&str] = &["mkv", "mp4", "avi", "mov", "ts", "webm"];
 struct Engine {
     running: Mutex<HashSet<String>>,
     concurrency: Mutex<usize>,
+    previews: Mutex<HashSet<String>>,
+    wake: Mutex<bool>,
+    waiter: Mutex<Option<std::thread::Thread>>,
+}
+
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn wake_queue(app: &AppHandle) {
+    let waiter = {
+        let engine = app.state::<Engine>();
+        *lock_mutex(&engine.wake) = true;
+        let guard = lock_mutex(&engine.waiter);
+        guard.clone()
+    };
+    if let Some(thread) = waiter {
+        thread.unpark();
+    }
 }
 
 fn db_path(app: &AppHandle) -> PathBuf {
@@ -49,10 +68,10 @@ fn pump_queue(app: &AppHandle) {
     let listed = native_ok(audioswitch_core::job_list(&json!({"path": db_path(app)}).to_string()));
     let jobs = listed.get("jobs").and_then(Value::as_array).cloned().unwrap_or_default();
     let engine = app.state::<Engine>();
-    let cap = (*engine.concurrency.lock().unwrap()).max(1);
+    let cap = (*lock_mutex(&engine.concurrency)).max(1);
     let mut launch: Vec<(String, Value)> = Vec::new();
     {
-        let mut running = engine.running.lock().unwrap();
+        let mut running = lock_mutex(&engine.running);
         for job in jobs {
             let status = job.get("status").and_then(Value::as_str).unwrap_or("");
             let id = job.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -61,6 +80,10 @@ fn pump_queue(app: &AppHandle) {
             }
             if running.len() + launch.len() >= cap {
                 break;
+            }
+            let claimed = native_ok(audioswitch_core::job_claim(&with_db(app, json!({"id": id.clone()})).to_string()));
+            if claimed["ok"] != true {
+                continue;
             }
             let mut config = job.get("config").cloned().unwrap_or_else(|| json!({}));
             config["dbPath"] = json!(db_path(app));
@@ -73,16 +96,34 @@ fn pump_queue(app: &AppHandle) {
         let app_clone = app.clone();
         std::thread::spawn(move || {
             let result = native_ok(audioswitch_core::job_run(&config.to_string()));
-            app_clone.state::<Engine>().running.lock().unwrap().remove(&id);
+            lock_mutex(&app_clone.state::<Engine>().running).remove(&id);
             emit_job(&app_clone, &result);
+            wake_queue(&app_clone);
         });
     }
 }
 
 fn spawn_worker(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        pump_queue(&app);
-        std::thread::sleep(Duration::from_millis(400));
+    std::thread::spawn(move || {
+        {
+            let engine = app.state::<Engine>();
+            *lock_mutex(&engine.waiter) = Some(std::thread::current());
+        }
+        loop {
+            pump_queue(&app);
+            let skip_wait = {
+                let engine = app.state::<Engine>();
+                let mut wake = lock_mutex(&engine.wake);
+                let skip = *wake;
+                *wake = false;
+                skip
+            };
+            if !skip_wait {
+                std::thread::park_timeout(Duration::from_secs(2));
+                let engine = app.state::<Engine>();
+                *lock_mutex(&engine.wake) = false;
+            }
+        }
     });
 }
 
@@ -124,13 +165,33 @@ fn path_stat(path: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn allowed_text_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "json" | "txt" | "srt" | "ass" | "ssa" | "csv" | "md")
+        && path.is_absolute()
+        && !path.to_string_lossy().contains("..")
+}
+
+#[tauri::command]
 fn read_text_file(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|error| error.to_string())
+    let file = Path::new(&path);
+    if !allowed_text_path(file) {
+        return Err("Path is not allowed".into());
+    }
+    std::fs::read_to_string(file).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 fn write_text_file(path: String, contents: String) -> Result<(), String> {
-    std::fs::write(&path, contents).map_err(|error| error.to_string())
+    let file = Path::new(&path);
+    if !allowed_text_path(file) {
+        return Err("Path is not allowed".into());
+    }
+    std::fs::write(file, contents).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -150,18 +211,49 @@ fn job_status(app: AppHandle, id: String) -> Result<Value, String> {
 
 #[tauri::command]
 fn set_concurrency(engine: State<Engine>, value: usize) {
-    *engine.concurrency.lock().unwrap() = value.max(1);
+    *lock_mutex(&engine.concurrency) = value.max(1);
 }
 
 fn enqueue_one(app: &AppHandle, mut config: Value) -> Value {
     config["dbPath"] = json!(db_path(app));
-    if config.get("jobId").and_then(Value::as_str).unwrap_or("").is_empty() {
-        config["jobId"] = json!(uuid_like());
+    if let Some(id) = config.get("jobId").and_then(Value::as_str) {
+        if looks_like_episode(id) {
+            if config.get("displayId").and_then(Value::as_str).unwrap_or("").is_empty() {
+                config["displayId"] = json!(id);
+            }
+            config.as_object_mut().map(|map| map.remove("jobId"));
+        }
     }
     let result = native_ok(audioswitch_core::job_enqueue(&config.to_string()));
     emit_job(app, &result);
+    wake_queue(app);
     pump_queue(app);
     result
+}
+
+fn looks_like_episode(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    if bytes.len() < 6 || (bytes[0] != b'S' && bytes[0] != b's') {
+        return false;
+    }
+    let mut i = 1;
+    if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+        return false;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i >= bytes.len() || (bytes[i] != b'E' && bytes[i] != b'e') {
+        return false;
+    }
+    i += 1;
+    if i >= bytes.len() || !bytes[i].is_ascii_digit() {
+        return false;
+    }
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    i == bytes.len()
 }
 
 #[tauri::command]
@@ -180,7 +272,8 @@ fn start_job(app: AppHandle, config: Value) -> Result<Value, String> {
             let mut one = config.clone();
             one["kind"] = json!("single");
             let id = pair.get("id").and_then(Value::as_str).unwrap_or("").to_string();
-            one["jobId"] = json!(id);
+            one["displayId"] = json!(id);
+            one.as_object_mut().map(|map| map.remove("jobId"));
             one["ref"] = json!(join_media(&ref_dir, pair.get("ref").and_then(Value::as_str).unwrap_or("")));
             one["foreign"] = json!(join_media(&foreign_dir, pair.get("foreign").and_then(Value::as_str).unwrap_or("")));
             one["output"] = json!(join_media(&output_dir, pair.get("output").and_then(Value::as_str).unwrap_or("")));
@@ -193,15 +286,13 @@ fn start_job(app: AppHandle, config: Value) -> Result<Value, String> {
 
 #[tauri::command]
 async fn resume_job(app: AppHandle, id: String) -> Result<Value, String> {
-    let request = with_db(&app, json!({"id": id.clone()}));
-    let payload = request.to_string();
-    app.state::<Engine>().running.lock().unwrap().insert(id.clone());
-    let app_clone = app.clone();
+    let payload = with_db(&app, json!({"id": id.clone(), "defer": true})).to_string();
     let result = tauri::async_runtime::spawn_blocking(move || audioswitch_core::job_resume(&payload))
         .await
         .map_err(|error| error.to_string())??;
-    app_clone.state::<Engine>().running.lock().unwrap().remove(&id);
-    emit_job(&app_clone, &result);
+    emit_job(&app, &result);
+    wake_queue(&app);
+    pump_queue(&app);
     Ok(result)
 }
 
@@ -270,7 +361,7 @@ fn delete_job(app: AppHandle, id: String, delete_output: Option<bool>) -> Result
     if result["ok"] != true {
         return Ok(result);
     }
-    app.state::<Engine>().running.lock().unwrap().remove(&id);
+    // O worker remove o id de `running` ao terminar; a exclusão só impede reescrita.
     let mut removed = Vec::new();
     remove_preview_files(&app, &id, &mut removed);
     if delete_output.unwrap_or(false) {
@@ -398,7 +489,11 @@ fn list_preview_tracks(app: AppHandle, id: String) -> Result<Value, String> {
 }
 
 fn preview_is_ready(path: &Path) -> bool {
-    path.is_file() && path.metadata().map(|meta| meta.len() > 1024).unwrap_or(false)
+    if !path.is_file() || !path.metadata().map(|meta| meta.len() > 1024).unwrap_or(false) {
+        return false;
+    }
+    let sidecar = PathBuf::from(format!("{}.json", path_str(path)));
+    sidecar.is_file()
 }
 
 fn path_str(path: &Path) -> String {
@@ -416,6 +511,7 @@ fn read_progress_file(path: &Path) -> Option<(f64, String)> {
     ))
 }
 
+#[allow(dead_code)]
 fn find_job_preview(dir: &Path, id: &str) -> Option<PathBuf> {
     let prefix = format!("{id}-");
     let entries = std::fs::read_dir(dir).ok()?;
@@ -460,7 +556,7 @@ fn preview_output_path(app: &AppHandle, id: &str, track_id: Option<&str>, stream
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
         .collect();
-    dir.join(format!("{id}-{safe}.mp4"))
+    dir.join(format!("{id}-{safe}-c60.mp4"))
 }
 
 #[tauri::command]
@@ -469,10 +565,9 @@ fn peek_preview(app: AppHandle, id: String, track_id: Option<String>, audio_stre
     let progress = PathBuf::from(format!("{}.progress", path_str(&output)));
     let dir = output.parent().map(Path::to_path_buf).unwrap_or_else(|| output.clone());
     if preview_is_ready(&output) {
-        return Ok(preview_ready_payload(&output));
-    }
-    if let Some(found) = find_job_preview(&dir, &id) {
-        return Ok(preview_ready_payload(&found));
+        let mut payload = preview_ready_payload(&output);
+        payload["clips"] = preview_sidecar(&output).get("clips").cloned().unwrap_or(json!([]));
+        return Ok(payload);
     }
     if let Some((percent, stage)) = read_progress_file(&progress).or_else(|| find_job_progress(&dir, &id)) {
         return Ok(preview_busy_payload(percent, &stage));
@@ -498,6 +593,15 @@ fn preview_progress(app: AppHandle, id: String, track_id: Option<String>, audio_
 }
 
 #[tauri::command]
+fn preview_sidecar(path: &Path) -> Value {
+    let sidecar = PathBuf::from(format!("{}.json", path_str(path)));
+    std::fs::read_to_string(&sidecar)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(json!({}))
+}
+
+#[tauri::command]
 async fn generate_preview(
     app: AppHandle,
     id: String,
@@ -507,20 +611,23 @@ async fn generate_preview(
 ) -> Result<Value, String> {
     let stream = audio_stream.unwrap_or(-1);
     let output = preview_output_path(&app, &id, track_id.as_deref(), stream);
-    if preview_is_ready(&output) {
-        return Ok(json!({
-            "schemaVersion": 1,
-            "ok": true,
-            "output": path_str(&output),
-            "cached": true
-        }));
+    let key = path_str(&output);
+    {
+        let engine = app.state::<Engine>();
+        let mut busy = lock_mutex(&engine.previews);
+        if busy.contains(&key) {
+            return Ok(json!({"schemaVersion": 1, "ok": true, "ready": false, "percent": 1, "stage": "extract"}));
+        }
+        if preview_is_ready(&output) {
+            let mut payload = json!({"schemaVersion": 1, "ok": true, "output": key, "cached": true});
+            payload["clips"] = preview_sidecar(&output).get("clips").cloned().unwrap_or(json!([]));
+            return Ok(payload);
+        }
+        busy.insert(key.clone());
     }
     let status = job_status(app.clone(), id.clone())?;
     if status["ok"] != true {
-        let dir = output.parent().map(Path::to_path_buf).unwrap_or_else(|| output.clone());
-        if let Some(found) = find_job_preview(&dir, &id) {
-            return Ok(json!({"schemaVersion": 1, "ok": true, "output": path_str(&found), "cached": true}));
-        }
+        lock_mutex(&app.state::<Engine>().previews).remove(&key);
         return Ok(status);
     }
     let source = status
@@ -529,44 +636,59 @@ async fn generate_preview(
         .unwrap_or("")
         .to_string();
     if source.is_empty() {
+        lock_mutex(&app.state::<Engine>().previews).remove(&key);
         return Ok(envelope_err("invalid_request", "Job has no reference video"));
     }
     let audio = audio_path.filter(|value| !value.is_empty()).unwrap_or_else(|| source.clone());
+    let role = track_id.as_deref().unwrap_or("").split(':').next().unwrap_or("ref");
+    let anchors = status
+        .pointer("/checkpoint/anchors")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let subtitle = status.pointer("/config/subtitle").and_then(Value::as_str).unwrap_or("").to_string();
+    let speech_start = status.pointer("/checkpoint/audio/refStart").and_then(Value::as_f64).unwrap_or(0.0);
+    let speech_end = status.pointer("/checkpoint/audio/refEnd").and_then(Value::as_f64).unwrap_or(0.0);
+    let db_threshold = status.pointer("/config/dbThreshold").and_then(Value::as_f64).unwrap_or(-40.0);
     let progress = PathBuf::from(format!("{}.progress", path_str(&output)));
     let _ = std::fs::write(&progress, r#"{"percent":1,"stage":"extract"}"#);
-    let request = json!({"path": source, "output": path_str(&output), "audio": audio, "audioStream": stream});
-    let produced = output.clone();
+    let mut request = json!({
+        "path": source,
+        "output": path_str(&output),
+        "audio": audio,
+        "audioStream": stream,
+        "subtitle": subtitle,
+        "speechStart": speech_start,
+        "speechEnd": speech_end,
+        "dbThreshold": db_threshold
+    });
+    if role == "foreign" && !anchors.is_empty() {
+        request["mapAudio"] = json!(true);
+        request["anchors"] = json!(anchors);
+    }
     let result = tauri::async_runtime::spawn_blocking(move || audioswitch_core::preview(&request.to_string()))
         .await
         .map_err(|error| error.to_string());
+    lock_mutex(&app.state::<Engine>().previews).remove(&key);
     match result {
         Ok(Ok(value)) => {
-            if value["ok"] == true {
+            if value["ok"] == true && preview_is_ready(&output) {
                 return Ok(value);
             }
-            if preview_is_ready(&produced) {
-                return Ok(json!({"schemaVersion": 1, "ok": true, "output": path_str(&produced)}));
-            }
             let _ = std::fs::remove_file(&progress);
-            Ok(value)
+            let _ = std::fs::remove_file(&output);
+            Ok(if value["ok"] == true {
+                envelope_err("preview_failed", "Preview sidecar is missing")
+            } else {
+                value
+            })
         }
         Ok(Err(error)) | Err(error) => {
-            if preview_is_ready(&produced) {
-                return Ok(json!({"schemaVersion": 1, "ok": true, "output": path_str(&produced)}));
-            }
             let _ = std::fs::remove_file(&progress);
+            let _ = std::fs::remove_file(&output);
             Err(error)
         }
     }
-}
-
-fn uuid_like() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    format!("job-{now}")
 }
 
 fn main() {
@@ -575,6 +697,9 @@ fn main() {
         .manage(Engine {
             running: Mutex::new(HashSet::new()),
             concurrency: Mutex::new(1),
+            previews: Mutex::new(HashSet::new()),
+            wake: Mutex::new(false),
+            waiter: Mutex::new(None),
         })
         .setup(|app| {
             let handle = app.handle().clone();
