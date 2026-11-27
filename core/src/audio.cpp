@@ -3,6 +3,7 @@
 #include "ffmpeg_util.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -378,6 +379,19 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
         return result;
     }
 
+    double total = 0;
+    if (stream->duration > 0) total = stream->duration * av_q2d(stream->time_base);
+    else if (input->duration > 0) total = static_cast<double>(input->duration) / AV_TIME_BASE;
+    auto last_report = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    auto report = [&](double fraction) {
+        if (!request.progress) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (fraction < 1 && now - last_report < std::chrono::milliseconds(200)) return;
+        last_report = now;
+        request.progress(std::min(1.0, std::max(0.0, fraction)));
+    };
+    if (request.progress) request.progress(0);
+
     auto convert = [&](const AVFrame *decoded) {
         const int out_samples =
             swr_get_out_samples(swr.get(), decoded ? decoded->nb_samples : 0) + 32;
@@ -396,6 +410,9 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
             av_packet_unref(packet.get());
             continue;
         }
+        if (total > 0 && packet->pts != AV_NOPTS_VALUE) {
+            report((packet->pts * av_q2d(stream->time_base)) / total);
+        }
         if (avcodec_send_packet(codec.get(), packet.get()) >= 0) {
             while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
                 convert(frame.get());
@@ -410,6 +427,7 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
         av_frame_unref(frame.get());
     }
     convert(nullptr);
+    report(1);
 
     if (!request.output.empty()) {
         std::string write_error;

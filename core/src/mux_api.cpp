@@ -106,3 +106,28 @@ extern "C" char *as_publish(const char *request_json) {
 extern "C" char *as_extract_synced(const char *request_json) {
     return guarded([&] { return run_extract_synced(request_json); });
 }
+
+extern "C" char *as_preview(const char *request_json) {
+    return guarded([&] {
+        if (!request_json) return failure("invalid_request", "Request is empty");
+        json request = json::parse(request_json);
+        mux::PreviewRequest body;
+        body.path = request.at("path").get<std::string>();
+        body.output = request.at("output").get<std::string>();
+        if (request.contains("audio") && request["audio"].is_string()) body.audio = request["audio"].get<std::string>();
+        if (request.contains("audioStream") && request["audioStream"].is_number()) {
+            body.audio_stream = request["audioStream"].get<int>();
+        }
+        auto result = mux::preview(body);
+        if (!result.ok) {
+            return failure(result.error_code.empty() ? "preview_failed" : result.error_code.c_str(), result.error);
+        }
+        return json{{"schemaVersion", 1},
+                    {"ok", true},
+                    {"output", result.output},
+                    {"duration", result.duration},
+                    {"audioStream", result.audio_stream},
+                    {"audioCodec", result.audio_codec},
+                    {"audioLanguage", result.audio_language}};
+    });
+}

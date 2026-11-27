@@ -24,6 +24,12 @@ extern "C" {
     fn as_batch_run(request_json: *const c_char) -> *mut c_char;
     fn as_store_open(request_json: *const c_char) -> *mut c_char;
     fn as_job_status(request_json: *const c_char) -> *mut c_char;
+    fn as_job_resume(request_json: *const c_char) -> *mut c_char;
+    fn as_job_list(request_json: *const c_char) -> *mut c_char;
+    fn as_job_control(request_json: *const c_char) -> *mut c_char;
+    fn as_preview(request_json: *const c_char) -> *mut c_char;
+    fn as_job_save(request_json: *const c_char) -> *mut c_char;
+    fn as_job_enqueue(request_json: *const c_char) -> *mut c_char;
 }
 
 /// Calls a native function that takes UTF-8 text and returns a v1 JSON envelope.
@@ -147,6 +153,36 @@ pub fn store_open(request_json: &str) -> Result<serde_json::Value, String> {
 /// Read one job row (see `as_job_status`).
 pub fn job_status(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_job_status, request_json)
+}
+
+/// Resume a paused, interrupted or failed job (see `as_job_resume`).
+pub fn job_resume(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_resume, request_json)
+}
+
+/// List jobs in the SQLite queue (see `as_job_list`).
+pub fn job_list(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_list, request_json)
+}
+
+/// Cooperative pause or cancel (see `as_job_control`).
+pub fn job_control(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_control, request_json)
+}
+
+/// Remux a source to MP4 for the desktop player (see `as_preview`).
+pub fn preview(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_preview, request_json)
+}
+
+/// Update a stored job row (see `as_job_save`).
+pub fn job_save(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_save, request_json)
+}
+
+/// Insert a queued job without running it (see `as_job_enqueue`).
+pub fn job_enqueue(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_enqueue, request_json)
 }
 
 /// Failure in the same v1 envelope that the native core returns.

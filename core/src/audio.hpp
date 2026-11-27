@@ -7,6 +7,7 @@
 #include "subtitles.hpp"
 #include "wav.hpp"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,7 @@ struct ExtractAudioRequest {
     int sample_rate = kDefaultRate;
     int channels = kDefaultChannels;
     std::string output;
+    std::function<void(double)> progress;
 };
 
 struct ExtractAudioResult {

@@ -32,5 +32,8 @@ bool upsert(const JobRow &row, std::string &error);
 bool load(const std::string &id, JobRow &row);
 std::vector<JobRow> list();
 std::vector<std::string> recover_interrupted();
+void request_command(const std::string &id, const std::string &command);
+std::string take_command(const std::string &id);
+json row_json(const JobRow &row);
 
 }  // namespace audioswitch::store

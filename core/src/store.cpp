@@ -1,6 +1,7 @@
 #include "store.hpp"
 
 #include <fstream>
+#include <map>
 #include <mutex>
 
 #include "sqlite3.h"
@@ -11,6 +12,8 @@ namespace {
 std::mutex g_lock;
 sqlite3 *g_db = nullptr;
 std::string g_path;
+std::mutex g_cmd_lock;
+std::map<std::string, std::string> g_commands;
 
 bool exec(const char *sql, std::string &error) {
     char *message = nullptr;
@@ -202,6 +205,45 @@ std::vector<std::string> recover_interrupted() {
         sqlite3_finalize(update);
     }
     return ids;
+}
+
+void request_command(const std::string &id, const std::string &command) {
+    std::lock_guard<std::mutex> lock(g_cmd_lock);
+    g_commands[id] = command;
+}
+
+std::string take_command(const std::string &id) {
+    std::lock_guard<std::mutex> lock(g_cmd_lock);
+    const auto found = g_commands.find(id);
+    if (found == g_commands.end()) return {};
+    auto value = found->second;
+    g_commands.erase(found);
+    return value;
+}
+
+json row_json(const JobRow &row) {
+    json checkpoint = json::object();
+    if (!row.checkpoint.empty()) {
+        try {
+            checkpoint = json::parse(row.checkpoint);
+        } catch (...) {
+        }
+    }
+    json config = json::object();
+    if (!row.config.empty()) {
+        try {
+            config = json::parse(row.config);
+        } catch (...) {
+        }
+    }
+    return {{"id", row.id},
+            {"status", row.status},
+            {"stage", row.stage},
+            {"attempt", row.attempt},
+            {"output", row.output},
+            {"error", row.error},
+            {"checkpoint", std::move(checkpoint)},
+            {"config", std::move(config)}};
 }
 
 }  // namespace audioswitch::store

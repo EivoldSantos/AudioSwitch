@@ -65,13 +65,82 @@ extern "C" char *as_job_status(const char *request_json) {
         if (!store::load(request.at("id").get<std::string>(), row)) {
             return failure("not_found", "Job was not found");
         }
-        return json{{"schemaVersion", 1},
-                    {"ok", true},
-                    {"id", row.id},
-                    {"status", row.status},
-                    {"stage", row.stage},
-                    {"attempt", row.attempt},
-                    {"output", row.output},
-                    {"error", row.error}};
+        json body = store::row_json(row);
+        body["schemaVersion"] = 1;
+        body["ok"] = true;
+        return body;
+    });
+}
+
+extern "C" char *as_job_resume(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("ok") && request["ok"] == false) return request;
+        if (request.contains("path")) store::open(request["path"].get<std::string>());
+        return job::resume_job(request.at("id").get<std::string>());
+    });
+}
+
+extern "C" char *as_job_list(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("path")) {
+            auto opened = store::open(request["path"].get<std::string>());
+            if (!opened.ok) return failure("store_failed", opened.error);
+        }
+        json jobs = json::array();
+        for (const auto &row : store::list()) jobs.push_back(store::row_json(row));
+        return json{{"schemaVersion", 1}, {"ok", true}, {"jobs", std::move(jobs)}};
+    });
+}
+
+extern "C" char *as_job_control(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("path")) store::open(request["path"].get<std::string>());
+        const auto id = request.at("id").get<std::string>();
+        const auto action = request.at("action").get<std::string>();
+        if (action != "pause" && action != "cancel") {
+            return failure("invalid_request", "Action must be pause or cancel");
+        }
+        store::request_command(id, action);
+        store::JobRow row;
+        if (store::load(id, row)) {
+            if (row.status == "queued" || row.status == "paused") {
+                row.status = action == "cancel" ? "cancelled" : "paused";
+                std::string error;
+                store::upsert(row, error);
+            }
+        }
+        return json{{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"action", action}};
+    });
+}
+
+extern "C" char *as_job_enqueue(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("ok") && request["ok"] == false) return request;
+        if (request.contains("path") && !request.contains("dbPath")) request["dbPath"] = request["path"];
+        return job::enqueue_job(job_config_from_json(request));
+    });
+}
+
+extern "C" char *as_job_save(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("path")) store::open(request["path"].get<std::string>());
+        store::JobRow row;
+        if (!store::load(request.at("id").get<std::string>(), row)) {
+            return failure("not_found", "Job was not found");
+        }
+        if (request.contains("status") && request["status"].is_string()) row.status = request["status"].get<std::string>();
+        if (request.contains("stage") && request["stage"].is_string()) row.stage = request["stage"].get<std::string>();
+        if (request.contains("checkpoint")) row.checkpoint = request["checkpoint"].dump();
+        std::string error;
+        if (!store::upsert(row, error)) return failure("store_failed", error);
+        json body = store::row_json(row);
+        body["schemaVersion"] = 1;
+        body["ok"] = true;
+        return body;
     });
 }

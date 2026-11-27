@@ -68,4 +68,25 @@ MuxResult mux(const MuxRequest &request);
 ExtractSyncedResult extract_synced(const ExtractSyncedRequest &request);
 json inspect_media(const std::string &path);
 
+struct PreviewRequest {
+    std::string path;
+    std::string output;
+    std::string audio;
+    int audio_stream = -1;
+};
+
+struct PreviewResult {
+    bool ok = false;
+    std::string error;
+    std::string error_code;
+    std::string output;
+    double duration = 0;
+    int audio_stream = -1;
+    std::string audio_codec;
+    std::string audio_language;
+};
+
+PreviewResult preview(const std::string &source, const std::string &output);
+PreviewResult preview(const PreviewRequest &request);
+
 }  // namespace audioswitch::mux

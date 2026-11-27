@@ -1,11 +1,17 @@
 #include "mux.hpp"
 
+#include "audio.hpp"
 #include "ffmpeg_util.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <functional>
 #include <mutex>
 #include <utility>
 
@@ -166,8 +172,17 @@ int first_stream(const AVFormatContext *ctx, AVMediaType type) {
     return -1;
 }
 
+void write_preview_progress(const std::string &output, double percent, const char *stage) {
+    if (output.empty()) return;
+    std::ofstream out(output + ".progress", std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    char value[32];
+    std::snprintf(value, sizeof(value), "%.1f", std::min(100.0, std::max(0.0, percent)));
+    out << "{\"percent\":" << value << ",\"stage\":\"" << (stage ? stage : "") << "\"}";
+}
+
 bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCodecID codec_id, int bitrate,
-                std::string &error) {
+                std::string &error, const std::function<void(double)> &progress = {}) {
     FormatPtr input;
     if (!open_input(wav_path, input, error)) return false;
     const int in_index = first_stream(input.get(), AVMEDIA_TYPE_AUDIO);
@@ -279,6 +294,17 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
         return false;
     }
     int64_t next_pts = 0;
+    double total_seconds = 0;
+    if (input->duration > 0) total_seconds = static_cast<double>(input->duration) / AV_TIME_BASE;
+    auto last_report = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    auto report = [&](double fraction) {
+        if (!progress) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (fraction < 1 && now - last_report < std::chrono::milliseconds(200)) return;
+        last_report = now;
+        progress(std::min(1.0, std::max(0.0, fraction)));
+    };
+    if (progress) progress(0);
 
     auto write_frame = [&](AVFrame *frame) -> bool {
         status = avcodec_send_frame(enc.get(), frame);
@@ -377,6 +403,7 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
             if (!convert_decoded(decoded.get())) return false;
             av_frame_unref(decoded.get());
         }
+        if (total_seconds > 0 && enc->sample_rate > 0) report((static_cast<double>(next_pts) / enc->sample_rate) / total_seconds);
     }
     avcodec_send_packet(dec.get(), nullptr);
     while (avcodec_receive_frame(dec.get(), decoded.get()) >= 0) {
@@ -384,6 +411,7 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
         av_frame_unref(decoded.get());
     }
     if (!convert_decoded(nullptr)) return false;
+    report(1);
     status = av_write_trailer(output.get());
     if (status < 0) {
         error = "Cannot finish encoded file: " + av_message(status);
@@ -861,6 +889,193 @@ ExtractSyncedResult extract_synced(const ExtractSyncedRequest &request) {
     if (!extract_kind("audio", request.audio_count) || !extract_kind("subtitle", request.subtitle_count)) {
         return result;
     }
+    result.ok = true;
+    return result;
+}
+
+PreviewResult preview(const std::string &source, const std::string &output) {
+    PreviewRequest request;
+    request.path = source;
+    request.output = output;
+    return preview(request);
+}
+
+PreviewResult preview(const PreviewRequest &request) {
+    std::lock_guard<std::mutex> lock(g_mux_lock);
+    PreviewResult result;
+    result.output = request.output;
+    if (request.path.empty() || request.output.empty()) {
+        result.error_code = "invalid_request";
+        result.error = "Source and output paths are required";
+        return result;
+    }
+    const std::string audio_source = request.audio.empty() ? request.path : request.audio;
+    FormatPtr video_in;
+    std::string error;
+    if (!open_input(request.path, video_in, error)) {
+        result.error_code = "open_failed";
+        result.error = error;
+        return result;
+    }
+    const int video = first_stream(video_in.get(), AVMEDIA_TYPE_VIDEO);
+    if (video < 0) {
+        result.error_code = "no_media";
+        result.error = "No video stream to preview";
+        return result;
+    }
+    const auto video_codec = video_in->streams[video]->codecpar->codec_id;
+    if (video_codec != AV_CODEC_ID_H264 && video_codec != AV_CODEC_ID_MPEG4 && video_codec != AV_CODEC_ID_MJPEG) {
+        result.error_code = "unsupported_preview";
+        result.error = "Preview needs H.264, MPEG-4 or MJPEG video";
+        return result;
+    }
+
+    const std::string wav = request.output + ".as-preview.wav";
+    const std::string aac = request.output + ".as-preview.m4a";
+    remove_file(wav);
+    remove_file(aac);
+    auto cleanup = [&] {
+        remove_file(wav);
+        remove_file(aac);
+        remove_file(request.output + ".progress");
+    };
+    write_preview_progress(request.output, 1, "extract");
+    audio::ExtractAudioRequest extract;
+    extract.path = audio_source;
+    extract.stream_index = request.audio_stream;
+    extract.output = wav;
+    extract.progress = [&](double fraction) {
+        write_preview_progress(request.output, 2.0 + fraction * 53.0, "extract");
+    };
+    auto extracted = audio::extract_audio(extract);
+    if (!extracted.ok) {
+        cleanup();
+        result.error_code = "preview_failed";
+        result.error = extracted.error.empty() ? "Cannot extract preview audio" : extracted.error;
+        return result;
+    }
+    result.audio_stream = extracted.stream_index;
+    result.audio_codec = extracted.codec;
+    result.audio_language = extracted.language;
+    write_preview_progress(request.output, 55, "encode");
+    if (!encode_wav(wav, aac, AV_CODEC_ID_AAC, 192000, error, [&](double fraction) {
+            write_preview_progress(request.output, 55.0 + fraction * 30.0, "encode");
+        })) {
+        cleanup();
+        result.error_code = "preview_failed";
+        result.error = error.empty() ? "Cannot encode preview AAC" : error;
+        return result;
+    }
+    remove_file(wav);
+
+    FormatPtr audio_in;
+    if (!open_input(aac, audio_in, error)) {
+        cleanup();
+        result.error_code = "preview_failed";
+        result.error = error;
+        return result;
+    }
+    const int audio = first_stream(audio_in.get(), AVMEDIA_TYPE_AUDIO);
+    if (audio < 0) {
+        cleanup();
+        result.error_code = "no_media";
+        result.error = "Encoded preview has no audio";
+        return result;
+    }
+
+    if (file_exists(request.output)) remove_file(request.output);
+    AVFormatContext *raw_out = nullptr;
+    int status = avformat_alloc_output_context2(&raw_out, nullptr, "mp4", request.output.c_str());
+    if (status < 0 || !raw_out) {
+        cleanup();
+        result.error_code = "mux_failed";
+        result.error = "Cannot allocate MP4 preview: " + av_message(status);
+        return result;
+    }
+    OutputPtr out(raw_out);
+    AVStream *video_out = avformat_new_stream(out.get(), nullptr);
+    AVStream *audio_out = avformat_new_stream(out.get(), nullptr);
+    if (!video_out || !audio_out || !copy_stream_params(video_in->streams[video], video_out, true) ||
+        !copy_stream_params(audio_in->streams[audio], audio_out, true)) {
+        cleanup();
+        result.error_code = "mux_failed";
+        result.error = "Cannot copy preview streams";
+        return result;
+    }
+    if (!(out->oformat->flags & AVFMT_NOFILE)) {
+        status = avio_open(&out->pb, request.output.c_str(), AVIO_FLAG_WRITE);
+        if (status < 0) {
+            cleanup();
+            result.error_code = "mux_failed";
+            result.error = "Cannot create preview file: " + av_message(status);
+            return result;
+        }
+    }
+    AVDictionary *opts = nullptr;
+    av_dict_set(&opts, "movflags", "faststart", 0);
+    status = avformat_write_header(out.get(), &opts);
+    av_dict_free(&opts);
+    if (status < 0) {
+        cleanup();
+        result.error_code = "mux_failed";
+        result.error = "Preview header failed: " + av_message(status);
+        return result;
+    }
+    PacketPtr packet(av_packet_alloc());
+    if (!packet) {
+        cleanup();
+        result.error_code = "mux_failed";
+        result.error = "Cannot allocate packet";
+        return result;
+    }
+    write_preview_progress(request.output, 85, "mux");
+    const double video_total =
+        video_in->duration > 0 ? static_cast<double>(video_in->duration) / AV_TIME_BASE : 0;
+    auto last_mux = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    auto pump = [&](AVFormatContext *from, int in_index, AVStream *to, bool report) -> bool {
+        while (av_read_frame(from, packet.get()) >= 0) {
+            if (packet->stream_index != in_index) {
+                av_packet_unref(packet.get());
+                continue;
+            }
+            AVStream *origin = from->streams[in_index];
+            if (report && video_total > 0 && packet->pts != AV_NOPTS_VALUE) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now - last_mux >= std::chrono::milliseconds(200)) {
+                    last_mux = now;
+                    const double t = packet->pts * av_q2d(origin->time_base);
+                    write_preview_progress(request.output, 85.0 + std::min(1.0, t / video_total) * 14.0, "mux");
+                }
+            }
+            av_packet_rescale_ts(packet.get(), origin->time_base, to->time_base);
+            packet->stream_index = to->index;
+            packet->pos = -1;
+            status = av_interleaved_write_frame(out.get(), packet.get());
+            av_packet_unref(packet.get());
+            if (status < 0) {
+                result.error_code = "mux_failed";
+                result.error = "Preview write failed: " + av_message(status);
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!pump(video_in.get(), video, video_out, true) || !pump(audio_in.get(), audio, audio_out, false)) {
+        cleanup();
+        return result;
+    }
+    status = av_write_trailer(out.get());
+    if (status < 0) {
+        cleanup();
+        result.error_code = "mux_failed";
+        result.error = "Preview trailer failed: " + av_message(status);
+        return result;
+    }
+    write_preview_progress(request.output, 100, "mux");
+    remove_file(wav);
+    remove_file(aac);
+    remove_file(request.output + ".progress");
+    if (video_in->duration > 0) result.duration = static_cast<double>(video_in->duration) / AV_TIME_BASE;
     result.ok = true;
     return result;
 }

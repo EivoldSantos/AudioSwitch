@@ -102,8 +102,27 @@ char *as_batch_run(const char *request_json);
 /* Open the SQLite queue and convert in-flight rows to interrupted/completed. Request: {path}. */
 char *as_store_open(const char *request_json);
 
-/* Read one job row. Request: {id, path?}. */
+/* Read one job row. Request: {id, path?}. Includes checkpoint and config. */
 char *as_job_status(const char *request_json);
+
+/* Resume a paused, interrupted or failed job. Request: {id, path?}. */
+char *as_job_resume(const char *request_json);
+
+/* List jobs in the SQLite queue. Request: {path}. */
+char *as_job_list(const char *request_json);
+
+/* Cooperative pause/cancel. Request: {id, action: "pause"|"cancel", path?}. */
+char *as_job_control(const char *request_json);
+
+/* Remux H.264 video plus AAC audio (transcoded when needed) for the desktop player.
+   Request: {path, output, audio?, audioStream?}. audio defaults to path; audioStream -1 picks the first. */
+char *as_preview(const char *request_json);
+
+/* Update a stored job row. Request: {id, path?, status?, stage?, checkpoint?}. */
+char *as_job_save(const char *request_json);
+
+/* Insert a queued job without running it. Request is a JobConfig JSON (dbPath required). */
+char *as_job_enqueue(const char *request_json);
 
 #ifdef __cplusplus
 }

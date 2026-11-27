@@ -6,9 +6,15 @@ const USAGE: &str = "Usage:
   audioswitch-cli sync <ref> <foreign> <output> [flags]
   audioswitch-cli batch <ref_dir> <foreign_dir> <output_dir> [flags]
   audioswitch-cli job <request.json|->
+  audioswitch-cli job-resume <request.json|->
+  audioswitch-cli job-list <request.json|->
+  audioswitch-cli job-control <request.json|->
+  audioswitch-cli job-save <request.json|->
+  audioswitch-cli job-enqueue <request.json|->
   audioswitch-cli batch-scan <request.json|->
   audioswitch-cli store-open <request.json|->
   audioswitch-cli job-status <request.json|->
+  audioswitch-cli preview <request.json|->
   audioswitch-cli segments <request.json|->
   audioswitch-cli validate-anchors <request.json|->
   audioswitch-cli force-points <spec>
@@ -160,9 +166,15 @@ fn json_command(command: &str, source: &str) -> ExitCode {
     };
     finish(match command {
         "job" => audioswitch_core::job_run(&request),
+        "job-resume" => audioswitch_core::job_resume(&request),
+        "job-list" => audioswitch_core::job_list(&request),
+        "job-control" => audioswitch_core::job_control(&request),
+        "job-save" => audioswitch_core::job_save(&request),
+        "job-enqueue" => audioswitch_core::job_enqueue(&request),
         "batch-scan" => audioswitch_core::batch_scan(&request),
         "store-open" => audioswitch_core::store_open(&request),
         "job-status" => audioswitch_core::job_status(&request),
+        "preview" => audioswitch_core::preview(&request),
         "segments" => audioswitch_core::segments(&request),
         "validate-anchors" => audioswitch_core::validate_anchors(&request),
         "find-anchors" => audioswitch_core::find_anchors(&request),
@@ -230,7 +242,8 @@ fn main() -> ExitCode {
         "force-points" if rest.len() == 1 => finish(audioswitch_core::force_points(&rest[0])),
         "sync" => sync_or_batch("sync", &rest),
         "batch" => sync_or_batch("batch", &rest),
-        "job" | "batch-scan" | "store-open" | "job-status" | "segments" | "validate-anchors"
+        "job" | "job-resume" | "job-list" | "job-control" | "job-save" | "job-enqueue" | "batch-scan"
+        | "store-open" | "job-status" | "preview" | "segments" | "validate-anchors"
         | "find-anchors" | "scene-frames" | "uniform-samples" | "grab-frame" | "remap-subtitles"
         | "audio-bounds" | "select-tracks" | "extract-audio" | "sync-audio" | "extract-subtitles"
         | "mux" | "publish" | "extract-synced" if rest.len() == 1 => json_command(&command, &rest[0]),

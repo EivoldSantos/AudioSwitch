@@ -211,12 +211,45 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     return {{"ok", true}, {"anchors", std::move(anchors)}};
 }
 
-}  // namespace
+json halt_if_requested(const std::string &id, const JobConfig &config, json &checkpoint, const char *stage) {
+    const auto cmd = store::take_command(id);
+    if (cmd == "cancel") {
+        save_row(id, "cancelled", stage, config, checkpoint, {});
+        return {{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"status", "cancelled"}, {"stage", stage}};
+    }
+    if (cmd == "pause") {
+        save_row(id, "paused", stage, config, checkpoint, {});
+        return {{"schemaVersion", 1},
+                {"ok", true},
+                {"id", id},
+                {"status", "paused"},
+                {"stage", stage},
+                {"checkpoint", checkpoint}};
+    }
+    return json();
+}
 
-json run_job(JobConfig config) {
+json segments_json(const std::vector<temporal::Segment> &segments) {
+    json out = json::array();
+    for (const auto &s : segments) {
+        json row = {{"index", s.index},
+                    {"refStart", s.ref_start},
+                    {"refEnd", s.ref_end},
+                    {"foreignStart", s.foreign_start},
+                    {"foreignEnd", s.foreign_end},
+                    {"refDuration", s.ref_duration},
+                    {"foreignDuration", s.foreign_duration},
+                    {"speedFactor", s.speed_factor}};
+        if (s.diff_percent) row["diffPercent"] = *s.diff_percent;
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     const std::string id = make_id(config);
     config.job_id = id;
-    json checkpoint = json::object();
+    if (checkpoint.is_null() || !checkpoint.is_object()) checkpoint = json::object();
     auto fail = [&](const char *code, const std::string &message, const char *stage) {
         save_row(id, "failed", stage, config, checkpoint, message);
         return failure(code, message);
@@ -237,6 +270,7 @@ json run_job(JobConfig config) {
                 {"output", config.output}};
     }
     save_row(id, "analyzing", "prepare", config, checkpoint, {});
+    if (auto halt = halt_if_requested(id, config, checkpoint, "prepare"); halt.contains("status")) return halt;
     const json ref_probe = probe_media(config.ref);
     const json foreign_probe = probe_media(config.foreign);
     if (ref_probe["ok"] != true) return fail("probe_failed", "Cannot probe reference", "probe");
@@ -290,18 +324,24 @@ json run_job(JobConfig config) {
 
     json anchors = json::array();
     json stats;
-    auto cached = cache::load_anchors(config);
-    if (cached.hit && !config.force_sync_only) {
-        anchors = cached.anchors;
-        checkpoint["cache"] = "hit";
+    if (skip_matching && checkpoint.contains("anchors") && checkpoint["anchors"].is_array() &&
+        !checkpoint["anchors"].empty()) {
+        anchors = checkpoint["anchors"];
+        checkpoint["cache"] = "resume";
     } else {
-        auto found = visual_anchors(config, audio_bounds, stats);
-        if (found["ok"] != true) return fail(found["error"]["code"].get<std::string>().c_str(),
-                                             found["error"]["message"].get<std::string>(), "matching");
-        anchors = found["anchors"];
-        std::string cache_error;
-        cache::save_anchors(config, anchors, cache_error);
-        checkpoint["cache"] = "miss";
+        auto cached = cache::load_anchors(config);
+        if (cached.hit && !config.force_sync_only) {
+            anchors = cached.anchors;
+            checkpoint["cache"] = "hit";
+        } else {
+            auto found = visual_anchors(config, audio_bounds, stats);
+            if (found["ok"] != true) return fail(found["error"]["code"].get<std::string>().c_str(),
+                                                 found["error"]["message"].get<std::string>(), "matching");
+            anchors = found["anchors"];
+            std::string cache_error;
+            cache::save_anchors(config, anchors, cache_error);
+            checkpoint["cache"] = "miss";
+        }
     }
     if (!config.force_sync_points.empty()) {
         auto forced = temporal::parse_force_points(config.force_sync_points);
@@ -337,13 +377,25 @@ json run_job(JobConfig config) {
     auto segmented = temporal::compute_segments(segments);
     if (!segmented.ok) return fail(segmented.error_code.c_str(), segmented.error_message, "segments");
     checkpoint["anchors"] = anchors;
+    checkpoint["segments"] = segments_json(segmented.segments);
+    checkpoint["audio"] = {{"refStart", audio_bounds.ref_start},
+                           {"refEnd", audio_bounds.ref_end},
+                           {"foreignStart", audio_bounds.foreign_start},
+                           {"foreignEnd", audio_bounds.foreign_end}};
     save_row(id, "analyzing", "matching", config, checkpoint, {});
+    if (auto halt = halt_if_requested(id, config, checkpoint, "matching"); halt.contains("status")) return halt;
     if (config.pause_after == "matching") {
         save_row(id, "paused", "matching", config, checkpoint, {});
-        return {{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"status", "paused"}, {"stage", "matching"}};
+        return {{"schemaVersion", 1},
+                {"ok", true},
+                {"id", id},
+                {"status", "paused"},
+                {"stage", "matching"},
+                {"checkpoint", checkpoint}};
     }
 
     save_row(id, "rendering", "audio", config, checkpoint, {});
+    if (auto halt = halt_if_requested(id, config, checkpoint, "audio"); halt.contains("status")) return halt;
     std::vector<mux::AddedTrack> synced_audio;
     std::vector<std::pair<double, double>> times;
     for (const auto &anchor : segmented.anchors) times.emplace_back(anchor.ref, anchor.foreign);
@@ -388,6 +440,7 @@ json run_job(JobConfig config) {
     }
 
     save_row(id, "publishing", "mux", config, checkpoint, {});
+    if (auto halt = halt_if_requested(id, config, checkpoint, "mux"); halt.contains("status")) return halt;
     mux::MuxRequest mux_request;
     mux_request.reference = config.ref;
     mux_request.output = config.output;
@@ -423,7 +476,63 @@ json run_job(JobConfig config) {
             {"inventory", muxed.inventory},
             {"trackCount", synced_audio.size()},
             {"subtitleCount", subtitles.size()},
-            {"cache", checkpoint["cache"]}};
+            {"cache", checkpoint["cache"]},
+            {"checkpoint", checkpoint}};
+}
+
+}  // namespace
+
+json run_job(JobConfig config) {
+    if (config.review_before_render && config.pause_after.empty()) config.pause_after = "matching";
+    return run_job_with(std::move(config), json::object(), false);
+}
+
+json enqueue_job(JobConfig config) {
+    if (config.db_path.empty()) return failure("invalid_request", "dbPath is required to enqueue");
+    auto opened = store::open(config.db_path);
+    if (!opened.ok) return failure("store_failed", opened.error);
+    if (config.kind != "batch" && (config.ref.empty() || config.foreign.empty() || config.output.empty())) {
+        return failure("invalid_request", "Reference, foreign and output paths are required");
+    }
+    const std::string id = make_id(config);
+    config.job_id = id;
+    json checkpoint = json::object();
+    save_row(id, "queued", "queued", config, checkpoint, {});
+    return {{"schemaVersion", 1},
+            {"ok", true},
+            {"id", id},
+            {"status", "queued"},
+            {"stage", "queued"},
+            {"config", job_config_to_json(config)}};
+}
+
+json resume_job(const std::string &id) {
+    store::JobRow row;
+    if (!store::load(id, row)) return failure("not_found", "Job was not found");
+    if (row.status != "paused" && row.status != "interrupted" && row.status != "failed"
+        && row.status != "cancelled") {
+        return failure("invalid_state", "Job cannot be resumed from status " + row.status);
+    }
+    JobConfig config;
+    try {
+        config = job_config_from_json(json::parse(row.config.empty() ? "{}" : row.config));
+    } catch (...) {
+        return failure("invalid_request", "Stored config is invalid");
+    }
+    config.job_id = id;
+    config.review_before_render = false;
+    config.pause_after.clear();
+    config.overwrite = true;
+    json checkpoint = json::object();
+    if (!row.checkpoint.empty()) {
+        try {
+            checkpoint = json::parse(row.checkpoint);
+        } catch (...) {
+        }
+    }
+    const bool skip = checkpoint.contains("anchors") && checkpoint["anchors"].is_array() &&
+                      !checkpoint["anchors"].empty();
+    return run_job_with(std::move(config), std::move(checkpoint), skip);
 }
 
 json scan_batch(const JobConfig &config) {

@@ -199,12 +199,21 @@ static void test_store_recover() {
     fs::remove_all(root);
 }
 
+static void test_store_control() {
+    store::request_command("job-a", "pause");
+    CHECK(store::take_command("job-a") == "pause");
+    CHECK(store::take_command("job-a").empty());
+    store::request_command("job-a", "cancel");
+    CHECK(store::take_command("job-a") == "cancel");
+}
+
 int main() {
     test_config_roundtrip();
     test_pairing_goldens();
     test_pairing_directories();
     test_cache_roundtrip();
     test_store_recover();
+    test_store_control();
     if (failures) {
         std::printf("%d verificacao(oes) falharam\n", failures);
         return 1;
