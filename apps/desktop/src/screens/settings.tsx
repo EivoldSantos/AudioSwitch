@@ -1,8 +1,29 @@
-import { useState } from "react";
-import { clearAllData, clearCache, openLogsDir, pickFolder } from "../engine";
+import { useEffect, useState } from "react";
+import { clearAllData, clearCache, hwBenchmark, hwInfo, hwRedetect, hwReenable, openLogsDir, pickFolder } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
+import type { Envelope, GpuMode } from "../types";
 import { ConfirmWipeAll, Field } from "../widgets";
+
+type HwAdapter = {
+  key?: string;
+  name?: string;
+  driver?: string;
+  vendor?: string;
+  role?: string;
+  usable?: boolean;
+  dedicatedMiB?: number;
+  previewEncoder?: string;
+  decode?: { codec?: string; bitDepth?: number; profile?: string }[];
+};
+
+type HwInfo = Envelope & {
+  adapters?: HwAdapter[];
+  usableAdapters?: number;
+  onBattery?: boolean;
+  quarantine?: { adapter?: string; name?: string; codec?: string; reason?: string; at?: string }[];
+  crashNotice?: { adapter?: string; codec?: string };
+};
 
 export function Settings() {
   const app = useApp();
@@ -10,6 +31,12 @@ export function Settings() {
   const locale = app.locale ?? "pt";
   const [wipeOpen, setWipeOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [hw, setHw] = useState<HwInfo | null>(null);
+  const [advanced, setAdvanced] = useState(false);
+
+  useEffect(() => {
+    void hwInfo({ gpu: app.prefs.gpu }).then((result) => setHw(result as HwInfo));
+  }, [app.prefs.gpu]);
 
   async function onOpenLogs() {
     const result = await openLogsDir();
@@ -92,6 +119,75 @@ export function Settings() {
         </div>
       </Field>
       <button type="button" className="primary" onClick={() => app.say({ kind: "info", text: copy.announce.saved })}>{copy.settings.save}</button>
+    </section>
+    <section className="panel">
+      <h2>{copy.settings.gpu}</h2>
+      <p className="muted">{copy.settings.gpuHint}</p>
+      {(!hw?.adapters || hw.adapters.length === 0) && <p>{copy.settings.gpuNone}</p>}
+      {hw?.crashNotice?.adapter ? <p>{copy.settings.gpuCrash}</p> : null}
+      {(hw?.adapters ?? []).map((adapter) => {
+        const codecs = (adapter.decode ?? []).map((item) => {
+          const bits = item.bitDepth && item.bitDepth > 8 ? ` ${item.bitDepth} bits` : "";
+          return `${(item.codec ?? "").toUpperCase()}${bits}`;
+        });
+        const unique = [...new Set(codecs)].filter(Boolean);
+        const status = adapter.usable ? copy.settings.gpuAvailable : copy.settings.gpuUnavailable;
+        return <article key={adapter.key || adapter.name} className="panel">
+          <h3>{adapter.name || adapter.key}</h3>
+          <p className="muted">{adapter.driver} · {adapter.vendor} · {adapter.dedicatedMiB ?? 0} MiB · {status}</p>
+          <p>{unique.join(" · ") || copy.common.empty}</p>
+          {adapter.previewEncoder ? <p>Preview: {adapter.previewEncoder}</p> : null}
+        </article>;
+      })}
+      <Field label={copy.settings.gpuMode}>
+        <select value={app.prefs.gpu.mode} onChange={(e) => app.setPrefs({ ...app.prefs, gpu: { ...app.prefs.gpu, mode: e.target.value as GpuMode } })}>
+          <option value="auto">{copy.settings.gpuAuto}</option>
+          <option value="cpu">{copy.settings.gpuCpu}</option>
+          <option value="gpu">{copy.settings.gpuGpu}</option>
+        </select>
+      </Field>
+      <button type="button" aria-expanded={advanced} onClick={() => setAdvanced((value) => !value)}>{copy.settings.gpuAdvanced}</button>
+      {advanced && <>
+        <Field label={copy.settings.gpuAdapter}>
+          <select value={app.prefs.gpu.adapter ?? ""} onChange={(e) => app.setPrefs({ ...app.prefs, gpu: { ...app.prefs.gpu, adapter: e.target.value || null } })}>
+            <option value="">{copy.settings.gpuAdapterAuto}</option>
+            {(hw?.adapters ?? []).filter((item) => item.usable).map((item) => (
+              <option key={item.key} value={item.key}>{item.name}</option>
+            ))}
+          </select>
+        </Field>
+        <label className="check">
+          <input type="checkbox" checked={app.prefs.gpu.batterySaver} onChange={(e) => app.setPrefs({ ...app.prefs, gpu: { ...app.prefs.gpu, batterySaver: e.target.checked } })} />
+          {copy.settings.gpuBattery}
+        </label>
+        <Field label={copy.settings.gpuSessions}>
+          <input type="number" min={1} max={8} value={app.prefs.gpu.sessionsPerAdapter ?? 2} onChange={(e) => app.setPrefs({ ...app.prefs, gpu: { ...app.prefs.gpu, sessionsPerAdapter: Number(e.target.value) } })} />
+        </Field>
+        <label className="check">
+          <input type="checkbox" checked={app.prefs.gpu.preview} onChange={(e) => app.setPrefs({ ...app.prefs, gpu: { ...app.prefs.gpu, preview: e.target.checked } })} />
+          {copy.settings.gpuPreview}
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={app.prefs.gpu.fastAnalysis} onChange={(e) => app.setPrefs({ ...app.prefs, gpu: { ...app.prefs.gpu, fastAnalysis: e.target.checked } })} />
+          {copy.settings.gpuFast}
+        </label>
+        <p className="muted">{copy.settings.gpuFastWarn}</p>
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={() => void hwRedetect().then((result) => setHw(result as HwInfo))}>{copy.settings.gpuRedetect}</button>
+          <button type="button" disabled={busy} onClick={() => void hwBenchmark().then((result) => app.say({ kind: "info", text: JSON.stringify((result as Envelope & { note?: string }).note ?? result) }))}>{copy.settings.gpuBench}</button>
+        </div>
+        {(hw?.quarantine ?? []).length > 0 && <>
+          <h3>{copy.settings.gpuQuarantine}</h3>
+          <ul>
+            {(hw?.quarantine ?? []).map((item, index) => (
+              <li key={`${item.adapter}-${item.codec}-${index}`}>
+                {item.name || item.adapter} · {item.codec} · {item.reason}
+                <button type="button" onClick={() => void hwReenable(item).then((result) => setHw(result as HwInfo))}>{copy.settings.gpuReenable}</button>
+              </li>
+            ))}
+          </ul>
+        </>}
+      </>}
     </section>
     <section className="panel">
       <h2>{copy.settings.data}</h2>

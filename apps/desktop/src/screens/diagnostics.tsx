@@ -498,6 +498,31 @@ export function Diagnostics() {
     </div>
 
     <section className="panel">
+      <h2>{copy.diagnostics.hardware}</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>{copy.diagnostics.hwStream}</th>
+            <th>{copy.diagnostics.hwBackend}</th>
+            <th>{copy.diagnostics.hwAdapter}</th>
+            <th>{copy.diagnostics.hwReason}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(["ref", "foreign"] as const).map((stream) => {
+            const row = job?.checkpoint?.hw?.[stream];
+            return <tr key={stream}>
+              <td>{stream === "ref" ? copy.diagnostics.refAudio : copy.diagnostics.foreignAudio}</td>
+              <td>{row?.backend || copy.common.empty}</td>
+              <td>{row?.adapter || copy.common.empty}</td>
+              <td>{row?.reason || copy.common.empty}</td>
+            </tr>;
+          })}
+        </tbody>
+      </table>
+    </section>
+
+    <section className="panel">
       <h2>{copy.diagnostics.qc}</h2>
       <p>{copy.diagnostics.noImage}</p>
     </section>

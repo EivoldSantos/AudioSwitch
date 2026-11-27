@@ -108,15 +108,33 @@ export type JobConfig = {
   maxWorkers: number;
   reviewBeforeRender: boolean;
   displayId?: string;
+  hwaccel: "inherit" | GpuMode;
+  gpuAdapter: string | null;
+  requireGpu: boolean;
+  fastAnalysis: boolean;
+  gpuCompare: boolean;
 };
 
 export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+
+export type GpuMode = "auto" | "cpu" | "gpu";
+
+export type GpuPrefs = {
+  mode: GpuMode;
+  adapter: string | null;
+  batterySaver: boolean;
+  sessionsPerAdapter: number | null;
+  preview: boolean;
+  fastAnalysis: boolean;
+  gpuCompare: boolean;
+};
 
 export type Prefs = {
   concurrency: number;
   retentionDays: number;
   cachePath: string;
   logLevel: LogLevel;
+  gpu: GpuPrefs;
 };
 
 export type SavedProject = {
@@ -171,6 +189,10 @@ export type JobCheckpoint = {
   published?: boolean;
   warnings?: { code?: string; message?: string }[];
   profile?: { totalMs?: number; stages?: Record<string, number> };
+  hw?: {
+    ref?: { backend?: string; adapter?: string; reason?: string };
+    foreign?: { backend?: string; adapter?: string; reason?: string };
+  };
 };
 
 export type QueueItem = {
@@ -253,6 +275,11 @@ export const defaultConfig = (): JobConfig => ({
   lowMemory: false,
   maxWorkers: 0,
   reviewBeforeRender: true,
+  hwaccel: "inherit",
+  gpuAdapter: null,
+  requireGpu: false,
+  fastAnalysis: false,
+  gpuCompare: false,
 });
 
 export const defaultPrefs = (): Prefs => ({
@@ -260,6 +287,15 @@ export const defaultPrefs = (): Prefs => ({
   retentionDays: 30,
   cachePath: "",
   logLevel: "INFO",
+  gpu: {
+    mode: "auto",
+    adapter: null,
+    batterySaver: true,
+    sessionsPerAdapter: null,
+    preview: true,
+    fastAnalysis: false,
+    gpuCompare: false,
+  },
 });
 
 export function suggestOutput(refPath: string): string {
@@ -288,7 +324,7 @@ export function hasAdvancedOptions(config: JobConfig): boolean {
     "minSegmentDuration", "firstSegmentAdjust", "lastSegmentAdjust", "muxCodec",
     "muxBitrate", "cleanTrackNames", "extractAudio", "extractSubtitles",
     "deleteAfterExtract", "useCache", "lowMemory", "maxWorkers", "qcDir",
-    "outputAudio", "outputCsv",
+    "outputAudio", "outputCsv", "hwaccel", "fastAnalysis", "gpuCompare",
   ];
   return keys.some((key) => config[key] !== d[key]);
 }

@@ -1130,6 +1130,32 @@ fn open_logs_dir(app: AppHandle) -> Result<Value, String> {
     Ok(json!({"schemaVersion": 1, "ok": true, "path": path}))
 }
 
+#[tauri::command]
+fn hw_info(options: Option<Value>) -> Result<Value, String> {
+    let payload = options.unwrap_or_else(|| json!({}));
+    audioswitch_core::hw_info(&payload.to_string())
+}
+
+#[tauri::command]
+fn hw_redetect() -> Result<Value, String> {
+    audioswitch_core::hw_redetect()
+}
+
+#[tauri::command]
+fn hw_benchmark() -> Result<Value, String> {
+    audioswitch_core::hw_benchmark("{}")
+}
+
+#[tauri::command]
+fn hw_reenable(combination: Value) -> Result<Value, String> {
+    audioswitch_core::hw_reenable(&combination.to_string())
+}
+
+#[tauri::command]
+fn set_session_caps(payload: Value) -> Result<Value, String> {
+    audioswitch_core::set_session_caps(&payload.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -1183,7 +1209,12 @@ fn main() {
             log_configure,
             open_logs_dir,
             clear_cache,
-            clear_all_data
+            clear_all_data,
+            hw_info,
+            hw_redetect,
+            hw_benchmark,
+            hw_reenable,
+            set_session_caps
         ])
         .run(tauri::generate_context!())
         .expect("Failed to launch AudioSwitch");

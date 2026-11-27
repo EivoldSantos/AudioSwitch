@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { configureLogs, isTauri, listJobs, onJobEvent, setConcurrency } from "./engine";
+import { configureLogs, isTauri, listJobs, onJobEvent, playableCodecs, setConcurrency, setSessionCaps } from "./engine";
 import { t } from "./i18n";
 import {
   isStorageMemoryOnly, loadDraft, loadLocale, loadMode, loadPrefs, loadProjects, loadQueue,
@@ -144,6 +144,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void configureLogs(prefs.logLevel, prefs.retentionDays);
   }, [prefs.logLevel, prefs.retentionDays]);
+
+  useEffect(() => {
+    void setSessionCaps({ playableCodecs: playableCodecs(), gpu: prefs.gpu });
+  }, [prefs.gpu]);
 
   useEffect(() => {
     void setConcurrency(prefs.concurrency);

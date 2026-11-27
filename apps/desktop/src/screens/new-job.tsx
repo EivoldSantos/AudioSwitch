@@ -479,6 +479,14 @@ export function NewJob() {
           <label className="check"><input type="checkbox" checked={app.config.useCache} onChange={(e) => app.patch({ useCache: e.target.checked })} /> {copy.flags.useCache}</label>
           <label className="check"><input type="checkbox" checked={app.config.lowMemory} onChange={(e) => app.patch({ lowMemory: e.target.checked })} /> {copy.flags.lowMemory}</label>
           <Field label={copy.flags.maxWorkers}><input type="number" value={app.config.maxWorkers} onChange={(e) => app.patch({ maxWorkers: Number(e.target.value) })} /></Field>
+          <Field label={copy.wizard.gpu}>
+            <select value={app.config.hwaccel} onChange={(e) => app.patch({ hwaccel: e.target.value as JobConfig["hwaccel"] })}>
+              <option value="inherit">{copy.wizard.gpuInherit}</option>
+              <option value="auto">{copy.wizard.gpuAuto}</option>
+              <option value="cpu">{copy.wizard.gpuCpu}</option>
+              <option value="gpu">{copy.wizard.gpuGpu}</option>
+            </select>
+          </Field>
         </fieldset>
       </>}
     </>}

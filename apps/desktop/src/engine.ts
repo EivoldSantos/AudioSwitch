@@ -209,3 +209,57 @@ export async function openLogsDir(): Promise<Envelope> {
   if (!isTauri()) return unavailable("open_logs_dir");
   return invoke<Envelope>("open_logs_dir");
 }
+
+export async function hwInfo(options?: unknown): Promise<Envelope> {
+  if (!isTauri()) return unavailable("hw_info");
+  return invoke<Envelope>("hw_info", { options: options ?? {} });
+}
+
+export async function hwRedetect(): Promise<Envelope> {
+  if (!isTauri()) return unavailable("hw_redetect");
+  return invoke<Envelope>("hw_redetect");
+}
+
+export async function hwBenchmark(): Promise<Envelope> {
+  if (!isTauri()) return unavailable("hw_benchmark");
+  return invoke<Envelope>("hw_benchmark");
+}
+
+export async function hwReenable(combination: unknown): Promise<Envelope> {
+  if (!isTauri()) return unavailable("hw_reenable");
+  return invoke<Envelope>("hw_reenable", { combination });
+}
+
+export async function setSessionCaps(payload: unknown): Promise<Envelope> {
+  if (!isTauri()) return unavailable("set_session_caps");
+  return invoke<Envelope>("set_session_caps", { payload });
+}
+
+export function playableCodecs(): string[] {
+  if (typeof document === "undefined") return ["avc1"];
+  const video = document.createElement("video");
+  const types = [
+    'video/mp4; codecs="avc1.42E01E"',
+    'video/mp4; codecs="avc1.640028"',
+    'video/mp4; codecs="hvc1.1.6.L93.B0"',
+    'video/mp4; codecs="hev1.1.6.L93.B0"',
+    'video/mp4; codecs="av01.0.01M.08"',
+    'video/webm; codecs="vp09.00.10.08"',
+  ];
+  const names: Record<string, string> = {
+    avc1: "avc1",
+    hvc1: "hvc1",
+    hev1: "hev1",
+    av01: "av01",
+    vp09: "vp9",
+  };
+  const found = new Set<string>(["avc1"]);
+  for (const type of types) {
+    if (video.canPlayType(type)) {
+      for (const [key, value] of Object.entries(names)) {
+        if (type.includes(key)) found.add(value);
+      }
+    }
+  }
+  return [...found];
+}

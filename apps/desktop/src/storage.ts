@@ -121,7 +121,8 @@ export function saveMode(mode: Mode): void {
 
 export function loadPrefs(): Prefs {
   const stored = read<Partial<Prefs>>(keys.prefs, {});
-  return { ...defaultPrefs(), ...stored };
+  const defaults = defaultPrefs();
+  return { ...defaults, ...stored, gpu: { ...defaults.gpu, ...(stored.gpu ?? {}) } };
 }
 
 export function savePrefs(prefs: Prefs): void {
