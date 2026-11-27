@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { isTauri, listJobs, onJobEvent, setConcurrency } from "./engine";
+import { configureLogs, isTauri, listJobs, onJobEvent, setConcurrency } from "./engine";
 import { t } from "./i18n";
 import {
   isStorageMemoryOnly, loadDraft, loadLocale, loadMode, loadPrefs, loadProjects, loadQueue,
@@ -142,6 +142,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    void configureLogs(prefs.logLevel, prefs.retentionDays);
+  }, [prefs.logLevel, prefs.retentionDays]);
+
+  useEffect(() => {
     void setConcurrency(prefs.concurrency);
     void refreshJobs();
     let unlisten: (() => void) | undefined;
@@ -173,6 +177,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     savePrefs(value);
     setPrefsState(value);
     void setConcurrency(value.concurrency);
+    void configureLogs(value.logLevel, value.retentionDays);
   }, []);
   const saveProject = useCallback((name?: string) => {
     const id = crypto.randomUUID();

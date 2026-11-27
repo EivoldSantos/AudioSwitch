@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { approveReview, cancelJob, generatePreview, jobStatus, listPreviewTracks, peekPreview, previewProgress, previewUrl, recalculateReview } from "../engine";
+import { logEvent } from "../log";
 import { t } from "../i18n";
 import { useApp } from "../state";
 import { fileName, formatTimecode, stageProgress, type Anchor, type Envelope, type JobStatus, type Segment } from "../types";
@@ -243,6 +244,11 @@ export function Diagnostics() {
     setPreviewPct(1);
     setPreviewStage("extract");
     app.setBusy(copy.diagnostics.generating);
+    logEvent("INFO", "ui", "preview.start", "Preview generation requested", {
+      trackId: nextTrackId,
+      streamIndex: track?.streamIndex,
+      path: track?.path,
+    }, jobId);
     let keepBusy = false;
     const timer = window.setInterval(() => {
       void previewProgress(jobId, audio).then((status) => {
@@ -253,10 +259,15 @@ export function Diagnostics() {
     try {
       const result = await generatePreview(jobId, audio) as PreviewOk & { clips?: PreviewClip[] };
       if (!result.ok && result.error.code === "preview_busy") {
+        logEvent("WARNING", "ui", "preview.busy", result.error.message, { trackId: nextTrackId }, jobId);
         keepBusy = true;
         generatingRef.current = false;
         return;
       }
+      logEvent(result.ok ? "INFO" : "ERROR", "ui", result.ok ? "preview.done" : "preview.failed",
+        result.ok ? "Preview generation finished" : result.error.message,
+        { trackId: nextTrackId, errorCode: result.ok ? undefined : result.error.code, output: result.output },
+        jobId);
       setPreviewPct(100);
       if (Array.isArray(result.clips) && result.clips.length) setClips(result.clips);
       let output = typeof result.output === "string" ? result.output : "";
@@ -284,6 +295,10 @@ export function Diagnostics() {
         video.addEventListener("loadedmetadata", onReady);
       });
     } catch (error) {
+      logEvent("ERROR", "ui", "preview.exception", error instanceof Error ? error.message : String(error), {
+        trackId: nextTrackId,
+        stack: error instanceof Error ? error.stack : undefined,
+      }, jobId);
       const peeked = await peekPreview(jobId, audio);
       if (peeked.ready && peeked.output) {
         setSrc(previewUrl(String(peeked.output)));

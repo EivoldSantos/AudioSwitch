@@ -93,10 +93,13 @@ export type JobConfig = {
   displayId?: string;
 };
 
+export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
+
 export type Prefs = {
   concurrency: number;
   retentionDays: number;
   cachePath: string;
+  logLevel: LogLevel;
 };
 
 export type SavedProject = {
@@ -231,6 +234,7 @@ export const defaultPrefs = (): Prefs => ({
   concurrency: 1,
   retentionDays: 30,
   cachePath: "",
+  logLevel: "INFO",
 });
 
 export function suggestOutput(refPath: string): string {

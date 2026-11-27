@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { clearAllData, clearCache, pickFolder } from "../engine";
+import { clearAllData, clearCache, openLogsDir, pickFolder } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
 import { ConfirmWipeAll, Field } from "../widgets";
@@ -10,6 +10,11 @@ export function Settings() {
   const locale = app.locale ?? "pt";
   const [wipeOpen, setWipeOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  async function onOpenLogs() {
+    const result = await openLogsDir();
+    if (!result.ok) app.say({ kind: "error", text: result.error.message || copy.settings.openLogsFailed });
+  }
 
   async function onClearCache() {
     setBusy(true);
@@ -67,6 +72,18 @@ export function Settings() {
       </Field>
       <Field label={copy.settings.retention}>
         <input type="number" min={1} value={app.prefs.retentionDays} onChange={(e) => app.setPrefs({ ...app.prefs, retentionDays: Number(e.target.value) })} />
+      </Field>
+      <Field label={copy.settings.logLevel} hint={copy.settings.logLevelHint}>
+        <div className="row">
+          <select value={app.prefs.logLevel} onChange={(e) => app.setPrefs({ ...app.prefs, logLevel: e.target.value as typeof app.prefs.logLevel })}>
+            <option value="DEBUG">DEBUG</option>
+            <option value="INFO">INFO</option>
+            <option value="WARNING">WARNING</option>
+            <option value="ERROR">ERROR</option>
+            <option value="CRITICAL">CRITICAL</option>
+          </select>
+          <button type="button" disabled={busy} onClick={() => void onOpenLogs()}>{copy.settings.openLogs}</button>
+        </div>
       </Field>
       <Field label={copy.settings.cachePath}>
         <div className="row">

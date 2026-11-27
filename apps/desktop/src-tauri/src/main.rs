@@ -41,6 +41,48 @@ fn db_path(app: &AppHandle) -> PathBuf {
     dir.join("audioswitch.db")
 }
 
+fn logs_dir(app: &AppHandle) -> PathBuf {
+    let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")).join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+fn open_logs(app: &AppHandle, min_level: &str, retention_days: i64) {
+    let _ = audioswitch_core::log_open(
+        &json!({
+            "root": logs_dir(app),
+            "minLevel": min_level,
+            "retentionDays": retention_days
+        })
+        .to_string(),
+    );
+}
+
+fn log_native(
+    level: &str,
+    operation: &str,
+    stage: &str,
+    message: &str,
+    extra: Value,
+    job_id: Option<&str>,
+    batch_id: Option<&str>,
+) {
+    let mut body = json!({
+        "level": level,
+        "operation": operation,
+        "stage": stage,
+        "message": message,
+        "extra": extra
+    });
+    if let Some(id) = job_id {
+        body["jobId"] = json!(id);
+    }
+    if let Some(id) = batch_id {
+        body["batchId"] = json!(id);
+    }
+    let _ = audioswitch_core::log_event(&body.to_string());
+}
+
 fn with_db(app: &AppHandle, mut request: Value) -> Value {
     request["path"] = json!(db_path(app));
     request
@@ -858,9 +900,27 @@ async fn generate_preview(
         let engine = app.state::<Engine>();
         let mut busy = lock_mutex(&engine.previews);
         if busy.contains(&target.key) {
+            log_native(
+                "WARNING",
+                "preview",
+                "busy",
+                "Preview generation already in progress",
+                json!({"output": target.key}),
+                Some(&id),
+                None,
+            );
             return Ok(envelope_err("preview_busy", "Preview generation already in progress"));
         }
         if preview_is_ready(&target.output) {
+            log_native(
+                "INFO",
+                "preview",
+                "cache",
+                "Preview already ready",
+                json!({"output": target.key}),
+                Some(&id),
+                None,
+            );
             let mut payload = json!({"schemaVersion": 1, "ok": true, "ready": true, "output": target.key, "cached": true});
             payload["clips"] = preview_sidecar(&target.output).get("clips").cloned().unwrap_or(json!([]));
             return Ok(payload);
@@ -892,8 +952,24 @@ async fn generate_preview(
         "subtitle": subtitle,
         "speechStart": speech_start,
         "speechEnd": speech_end,
-        "dbThreshold": db_threshold
+        "dbThreshold": db_threshold,
+        "jobId": id
     });
+    log_native(
+        "INFO",
+        "preview",
+        "start",
+        "Preview generation requested",
+        json!({
+            "input": source,
+            "output": target.key,
+            "audio": audio,
+            "audioStream": stream,
+            "trackId": track_id
+        }),
+        Some(&id),
+        None,
+    );
     if role == "foreign" && !anchors.is_empty() {
         request["mapAudio"] = json!(true);
         request["anchors"] = json!(anchors);
@@ -905,24 +981,117 @@ async fn generate_preview(
         Ok(Ok(value)) => {
             if value["ok"] == true && preview_is_ready(&target.output) {
                 prune_stale_previews(&target.dir, &id, &target.slug, &target.output);
+                log_native(
+                    "INFO",
+                    "preview",
+                    "done",
+                    "Preview generated",
+                    json!({"output": target.key}),
+                    Some(&id),
+                    None,
+                );
                 return Ok(value);
             }
             let _ = std::fs::remove_file(&target.progress);
             let _ = std::fs::remove_file(&target.output);
             let _ = std::fs::remove_file(format!("{}.json", path_str(&target.output)));
-            Ok(if value["ok"] == true {
+            let payload = if value["ok"] == true {
                 envelope_err("preview_failed", "Preview sidecar is missing")
             } else {
                 value
-            })
+            };
+            log_native(
+                "ERROR",
+                "preview",
+                "failed",
+                payload
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Preview failed")
+                    .to_string()
+                    .as_str(),
+                json!({"error": payload.get("error").cloned().unwrap_or(Value::Null)}),
+                Some(&id),
+                None,
+            );
+            Ok(payload)
         }
         Ok(Err(error)) | Err(error) => {
             let _ = std::fs::remove_file(&target.progress);
             let _ = std::fs::remove_file(&target.output);
             let _ = std::fs::remove_file(format!("{}.json", path_str(&target.output)));
+            log_native(
+                "CRITICAL",
+                "preview",
+                "exception",
+                &error,
+                json!({"output": target.key}),
+                Some(&id),
+                None,
+            );
             Err(error)
         }
     }
+}
+
+#[tauri::command]
+fn log_event(
+    level: String,
+    operation: String,
+    stage: String,
+    message: String,
+    extra: Option<Value>,
+    job_id: Option<String>,
+    batch_id: Option<String>,
+) -> Result<Value, String> {
+    log_native(
+        &level,
+        &operation,
+        &stage,
+        &message,
+        extra.unwrap_or_else(|| json!({})),
+        job_id.as_deref(),
+        batch_id.as_deref(),
+    );
+    Ok(json!({"schemaVersion": 1, "ok": true}))
+}
+
+#[tauri::command]
+fn log_configure(min_level: String, retention_days: i64) -> Result<Value, String> {
+    Ok(native_ok(audioswitch_core::log_configure(
+        &json!({"minLevel": min_level, "retentionDays": retention_days}).to_string(),
+    )))
+}
+
+#[tauri::command]
+fn open_logs_dir(app: AppHandle) -> Result<Value, String> {
+    let dir = logs_dir(&app);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let path = dir.to_string_lossy().into_owned();
+    log_native(
+        "INFO",
+        "ui",
+        "open-logs",
+        "Opened logs folder",
+        json!({"path": path}),
+        None,
+        None,
+    );
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(json!({"schemaVersion": 1, "ok": true, "path": path}))
 }
 
 fn main() {
@@ -939,6 +1108,16 @@ fn main() {
             let handle = app.handle().clone();
             let path = db_path(&handle);
             let _ = audioswitch_core::store_open(&json!({"path": path}).to_string());
+            open_logs(&handle, "INFO", 30);
+            log_native(
+                "INFO",
+                "app",
+                "startup",
+                "Desktop started",
+                json!({"webview": "WebView2"}),
+                None,
+                None,
+            );
             spawn_worker(handle);
             Ok(())
         })
@@ -964,6 +1143,9 @@ fn main() {
             peek_preview,
             preview_progress,
             generate_preview,
+            log_event,
+            log_configure,
+            open_logs_dir,
             clear_cache,
             clear_all_data
         ])

@@ -194,3 +194,13 @@ export async function generatePreview(
     trackId: audio?.trackId ?? null,
   });
 }
+
+export async function configureLogs(minLevel: string, retentionDays: number): Promise<Envelope> {
+  if (!isTauri()) return unavailable("log_configure");
+  return invoke<Envelope>("log_configure", { minLevel, retentionDays });
+}
+
+export async function openLogsDir(): Promise<Envelope> {
+  if (!isTauri()) return unavailable("open_logs_dir");
+  return invoke<Envelope>("open_logs_dir");
+}

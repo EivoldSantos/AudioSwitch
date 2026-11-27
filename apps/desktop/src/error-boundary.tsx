@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { logEvent } from "./log";
 
 type Props = { children: ReactNode };
 type State = { error: string | null };
@@ -12,6 +13,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error(error, info.componentStack);
+    logEvent("CRITICAL", "ui", "error-boundary", error.message, {
+      stack: error.stack,
+      componentStack: info.componentStack,
+    });
   }
 
   render(): ReactNode {

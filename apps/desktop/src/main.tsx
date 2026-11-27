@@ -12,6 +12,7 @@ import { Projects } from "./screens/projects";
 import { Queue } from "./screens/queue";
 import { Settings } from "./screens/settings";
 import { ErrorBoundary } from "./error-boundary";
+import { installClientLogging, logEvent } from "./log";
 import { AppProvider, useApp } from "./state";
 import { fileName, type Screen } from "./types";
 import { Notice } from "./widgets";
@@ -90,6 +91,7 @@ function Shell() {
     let active = true;
     const subscription = getCurrentWebview().onDragDropEvent(({ payload }) => {
       if (!active || payload.type !== "drop") return;
+      logEvent("INFO", "ui", "webview.drop", "WebView2 drop received", { count: payload.paths.length });
       app.setScreen("new");
       app.setStep("files");
       ingestDropped(payload.paths);
@@ -139,4 +141,5 @@ function Root() {
   return <Shell />;
 }
 
+installClientLogging();
 createRoot(document.getElementById("root")!).render(<ErrorBoundary><AppProvider><Root /></AppProvider></ErrorBoundary>);
