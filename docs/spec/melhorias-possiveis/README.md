@@ -35,6 +35,7 @@ Cada apontamento anterior foi conferido no código e recebeu um veredito: confir
 - [Linha de base, metas e metodologia](benchmarks.md): estimativas analíticas, pontos de medição e protocolo.
 - [Plano de melhorias](plano-melhorias.md): entregas S01 a S30 e validações V1 a V5, em fases.
 - [Evidências e limites](evidencias.md).
+- [Segunda revisão (27/11/2026)](segunda-revisao-2026-11-27.md): preview e persistência da UI sobre a implementação em andamento; R1 a R8.
 
 ## O que mudou em relação à versão anterior
 
