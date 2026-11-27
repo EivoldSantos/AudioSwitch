@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage:
@@ -225,7 +226,30 @@ fn sync_or_batch(kind: &str, args: &[String]) -> ExitCode {
     }
 }
 
+fn default_log_root() -> PathBuf {
+    if let Ok(root) = std::env::var("AUDIOSWITCH_LOG_ROOT") {
+        return PathBuf::from(root);
+    }
+    std::env::var_os("APPDATA")
+        .map(|value| PathBuf::from(value).join("org.audioswitch.desktop").join("logs"))
+        .unwrap_or_else(|| std::env::temp_dir().join("audioswitch-logs"))
+}
+
+fn ensure_logs() {
+    let root = default_log_root();
+    let _ = std::fs::create_dir_all(&root);
+    let _ = audioswitch_core::log_open(
+        &serde_json::json!({
+            "root": root,
+            "minLevel": "DEBUG",
+            "retentionDays": 30
+        })
+        .to_string(),
+    );
+}
+
 fn main() -> ExitCode {
+    ensure_logs();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.is_empty() {
         return usage();
@@ -238,7 +262,7 @@ fn main() -> ExitCode {
         eprintln!("Arguments must be valid UTF-8.");
         return ExitCode::from(2);
     };
-    match command.as_str() {
+    let code = match command.as_str() {
         "probe" if rest.len() == 1 => finish(audioswitch_core::probe(&rest[0])),
         "force-points" if rest.len() == 1 => finish(audioswitch_core::force_points(&rest[0])),
         "sync" => sync_or_batch("sync", &rest),
@@ -249,5 +273,8 @@ fn main() -> ExitCode {
         | "audio-bounds" | "select-tracks" | "extract-audio" | "sync-audio" | "extract-subtitles"
         | "mux" | "publish" | "extract-synced" if rest.len() == 1 => json_command(&command, &rest[0]),
         _ => usage(),
-    }
+    };
+    let _ = audioswitch_core::log_flush("{}");
+    let _ = audioswitch_core::log_close("{}");
+    code
 }

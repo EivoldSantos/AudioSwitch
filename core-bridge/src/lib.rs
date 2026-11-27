@@ -34,6 +34,11 @@ extern "C" {
     fn as_store_purge(request_json: *const c_char) -> *mut c_char;
     fn as_job_claim(request_json: *const c_char) -> *mut c_char;
     fn as_job_transitions(request_json: *const c_char) -> *mut c_char;
+    fn as_log_open(request_json: *const c_char) -> *mut c_char;
+    fn as_log_event(request_json: *const c_char) -> *mut c_char;
+    fn as_log_flush(request_json: *const c_char) -> *mut c_char;
+    fn as_log_configure(request_json: *const c_char) -> *mut c_char;
+    fn as_log_close(request_json: *const c_char) -> *mut c_char;
 }
 
 /// Calls a native function that takes UTF-8 text and returns a v1 JSON envelope.
@@ -207,6 +212,31 @@ pub fn job_claim(request_json: &str) -> Result<serde_json::Value, String> {
 /// Job status transition table (see `as_job_transitions`).
 pub fn job_transitions(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_job_transitions, request_json)
+}
+
+/// Open the JSONL diagnostic writer (see `as_log_open`).
+pub fn log_open(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_log_open, request_json)
+}
+
+/// Append one structured log event (see `as_log_event`).
+pub fn log_event(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_log_event, request_json)
+}
+
+/// Drain the async log writer (see `as_log_flush`).
+pub fn log_flush(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_log_flush, request_json)
+}
+
+/// Update log level or retention (see `as_log_configure`).
+pub fn log_configure(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_log_configure, request_json)
+}
+
+/// Join the writer thread (see `as_log_close`).
+pub fn log_close(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_log_close, request_json)
 }
 
 /// Failure in the same v1 envelope that the native core returns.

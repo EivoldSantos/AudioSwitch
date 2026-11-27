@@ -86,6 +86,8 @@ struct PreviewRequest {
     double db_threshold = -40;
     bool map_audio = false;
     json anchors = json::array();
+    std::string job_id;
+    std::string batch_id;
 };
 
 struct PreviewResult {

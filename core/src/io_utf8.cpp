@@ -108,6 +108,35 @@ bool write_file(const std::string &path, const void *data, size_t size, std::str
     return ok;
 }
 
+bool append_file(const std::string &path, const void *data, size_t size, std::string &error) {
+    FILE *file = open_utf8(path, "ab");
+    if (!file) {
+        error = "Cannot append " + path;
+        return false;
+    }
+    const size_t wrote = size ? std::fwrite(data, 1, size, file) : 0;
+    const bool ok = wrote == size && std::fflush(file) == 0;
+    std::fclose(file);
+    if (!ok) error = "Cannot append " + path;
+    return ok;
+}
+
+uint64_t file_size(const std::string &path) {
+#ifdef _WIN32
+    const auto wpath = wide(long_path(path));
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &info)) return 0;
+    return (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+#else
+    FILE *file = open_utf8(path, "rb");
+    if (!file) return 0;
+    std::fseek(file, 0, SEEK_END);
+    const long size = std::ftell(file);
+    std::fclose(file);
+    return size > 0 ? static_cast<uint64_t>(size) : 0;
+#endif
+}
+
 bool read_file(const std::string &path, std::string &out, std::string &error) {
     FILE *file = open_utf8(path, "rb");
     if (!file) {

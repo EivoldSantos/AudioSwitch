@@ -136,6 +136,21 @@ char *as_job_claim(const char *request_json);
 /* Job status transition table used by the core and the UI. Request may be empty JSON. */
 char *as_job_transitions(const char *request_json);
 
+/* Structured JSONL diagnostics. Request: {root, minLevel?, retentionDays?}. */
+char *as_log_open(const char *request_json);
+
+/* Append one event. Request: {level, operation, stage, message, extra?, jobId?, batchId?}. */
+char *as_log_event(const char *request_json);
+
+/* Drain the async writer. Request may be empty JSON. */
+char *as_log_flush(const char *request_json);
+
+/* Update minLevel and/or retentionDays without reopening. */
+char *as_log_configure(const char *request_json);
+
+/* Join the writer thread and stop logging. Request may be empty JSON. */
+char *as_log_close(const char *request_json);
+
 #ifdef __cplusplus
 }
 #endif

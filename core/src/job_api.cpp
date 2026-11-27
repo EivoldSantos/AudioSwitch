@@ -4,6 +4,7 @@
 #include "job.hpp"
 #include "job_state.hpp"
 #include "json_util.hpp"
+#include "log_json.hpp"
 #include "store.hpp"
 
 namespace {
@@ -127,6 +128,8 @@ extern "C" char *as_job_control(const char *request_json) {
                 status = row.status;
             }
         }
+        audioswitch::diag::emit(audioswitch::diag::Level::Info, "job", action.c_str(), "Job control requested",
+                                {{"action", action}, {"status", status}}, id, {});
         return json{{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"action", action}, {"status", status}};
     });
 }

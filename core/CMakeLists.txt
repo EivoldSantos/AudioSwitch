@@ -20,7 +20,7 @@ add_library(audioswitch_core STATIC src/common.cpp src/probe.cpp src/temporal.cp
     src/visual.cpp src/scene.cpp src/visual_api.cpp src/grab.cpp src/uniform.cpp
     src/subtitles.cpp src/tracks.cpp src/wav.cpp src/tracks_api.cpp src/audio.cpp src/audio_api.cpp
     src/commit.cpp src/mux.cpp src/mux_api.cpp src/preview_select.cpp
-    src/config.cpp src/pairing.cpp src/cache.cpp src/store.cpp src/io_utf8.cpp src/job.cpp src/job_api.cpp
+    src/config.cpp src/pairing.cpp src/cache.cpp src/store.cpp src/io_utf8.cpp src/log_json.cpp src/log_api.cpp src/job.cpp src/job_api.cpp
     $<TARGET_OBJECTS:audioswitch_sqlite>)
 add_dependencies(audioswitch_core audioswitch_sqlite)
 target_compile_features(audioswitch_core PRIVATE cxx_std_17)
@@ -72,7 +72,7 @@ if(AUDIOSWITCH_BUILD_TESTS)
 
     add_executable(audioswitch_jobs_tests
         tests/jobs_tests.cpp src/common.cpp src/config.cpp src/pairing.cpp src/cache.cpp src/store.cpp
-        src/io_utf8.cpp src/preview_select.cpp
+        src/io_utf8.cpp src/log_json.cpp src/preview_select.cpp
         $<TARGET_OBJECTS:audioswitch_sqlite>)
     add_dependencies(audioswitch_jobs_tests audioswitch_sqlite)
     target_compile_features(audioswitch_jobs_tests PRIVATE cxx_std_17)

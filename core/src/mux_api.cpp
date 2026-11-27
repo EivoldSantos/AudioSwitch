@@ -132,6 +132,10 @@ extern "C" char *as_preview(const char *request_json) {
         }
         body.map_audio = request.value("mapAudio", false);
         if (request.contains("anchors") && request["anchors"].is_array()) body.anchors = request["anchors"];
+        if (request.contains("jobId") && request["jobId"].is_string()) body.job_id = request["jobId"].get<std::string>();
+        if (request.contains("batchId") && request["batchId"].is_string()) {
+            body.batch_id = request["batchId"].get<std::string>();
+        }
         auto result = mux::preview(body);
         if (!result.ok) {
             return failure(result.error_code.empty() ? "preview_failed" : result.error_code.c_str(), result.error);

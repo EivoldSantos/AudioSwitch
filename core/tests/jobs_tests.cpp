@@ -11,6 +11,7 @@
 #include "config.hpp"
 #include "io_utf8.hpp"
 #include "job_state.hpp"
+#include "log_json.hpp"
 #include "pairing.hpp"
 #include "store.hpp"
 
@@ -293,6 +294,61 @@ static void test_job_state() {
     CHECK(!audioswitch::job_state::can_resume("completed"));
 }
 
+static std::string read_all(const std::string &path) {
+    std::string text;
+    std::string error;
+    audioswitch::io::read_file(path, text, error);
+    return text;
+}
+
+static void test_diag_logs() {
+    const auto root = (fs::temp_directory_path() / "audioswitch_logs_test").string();
+    audioswitch::io::remove_tree(root);
+    std::string error;
+    audioswitch::diag::OpenRequest req;
+    req.root = root;
+    req.min_level = "DEBUG";
+    req.retention_days = 30;
+    CHECK(audioswitch::diag::open(req, error));
+    const auto batch = audioswitch::diag::bind_batch();
+    CHECK(batch == "lote_0001");
+    const auto path_a = audioswitch::diag::bind_job("job-a", {});
+    const auto path_b = audioswitch::diag::bind_job("job-b", batch);
+    CHECK(path_a.find("individuais") != std::string::npos);
+    CHECK(path_a.find("job_0001") != std::string::npos);
+    CHECK(path_b.find("lote_0001") != std::string::npos);
+    CHECK(path_b.find("job_0002") != std::string::npos);
+    CHECK(path_a != path_b);
+    audioswitch::diag::emit(audioswitch::diag::Level::Debug, "test", "start", "hello",
+                            {{"password", "super-secret"}, {"codec", "h264"}}, "job-a", {});
+    audioswitch::diag::emit(audioswitch::diag::Level::Error, "preview", "open", "Cannot open source",
+                            {{"errorCode", "open_failed"}, {"token", "abc"}}, "job-a", {});
+    audioswitch::diag::emit(audioswitch::diag::Level::Info, "job", "start", "batch job", json::object(), "job-b", batch);
+    audioswitch::diag::flush();
+    audioswitch::diag::close();
+
+    const auto app_log = read_all(audioswitch::io::join(root, "aplicacao.jsonl"));
+    const auto job_a = read_all(path_a);
+    const auto job_b = read_all(path_b);
+    const auto resumo = read_all(audioswitch::io::join(audioswitch::io::join(root, batch), "resumo.jsonl"));
+    CHECK(job_a.find("DEBUG") != std::string::npos);
+    CHECK(job_a.find("preview") != std::string::npos);
+    CHECK(job_a.find("super-secret") == std::string::npos);
+    CHECK(job_a.find("[redacted]") != std::string::npos);
+    CHECK(job_a.find("h264") != std::string::npos);
+    CHECK(app_log.find("open_failed") != std::string::npos);
+    CHECK(resumo.find("batch job") != std::string::npos);
+    CHECK(job_b.find("job-b") != std::string::npos);
+
+    CHECK(audioswitch::diag::open(req, error));
+    const auto path_a2 = audioswitch::diag::bind_job("job-a", {});
+    const auto path_c = audioswitch::diag::bind_job("job-c", {});
+    CHECK(path_a2 == path_a);
+    CHECK(path_c.find("job_0003") != std::string::npos);
+    audioswitch::diag::close();
+    audioswitch::io::remove_tree(root);
+}
+
 static void test_io_utf8() {
     const fs::path root = fs::temp_directory_path() / "audioswitch_io";
     fs::remove_all(root);
@@ -318,6 +374,7 @@ int main() {
     test_store_control();
     test_job_state();
     test_io_utf8();
+    test_diag_logs();
     if (failures) {
         std::printf("%d verificacao(oes) falharam\n", failures);
         return 1;

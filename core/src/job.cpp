@@ -5,6 +5,7 @@
 #include "commit.hpp"
 #include "io_utf8.hpp"
 #include "job_state.hpp"
+#include "log_json.hpp"
 #include "mux.hpp"
 #include "pairing.hpp"
 #include "probe.hpp"
@@ -41,6 +42,13 @@ namespace audioswitch::job {
 namespace {
 
 using audioswitch::failure;
+namespace diag = audioswitch::diag;
+
+void log_job(diag::Level level, const char *stage, const std::string &message, const JobConfig &config,
+             const json &extra = json::object()) {
+    if (!config.job_id.empty()) diag::bind_job(config.job_id, config.batch_id);
+    diag::emit(level, "job", stage, message, extra, config.job_id, config.batch_id);
+}
 
 bool looks_like_episode(const std::string &id) {
     if (id.size() < 6) return false;
@@ -303,6 +311,7 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
 json cancelled_result(const std::string &id, const JobConfig &config, json &checkpoint, const char *stage) {
     store::take_command(id);
     save_row(id, "cancelled", stage, config, checkpoint, {});
+    log_job(diag::Level::Warning, stage, "Job cancelled", config, {{"status", "cancelled"}});
     return {{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"status", "cancelled"}, {"stage", stage}};
 }
 
@@ -312,6 +321,7 @@ json halt_if_requested(const std::string &id, const JobConfig &config, json &che
     if (cmd == "pause") {
         store::take_command(id);
         save_row(id, "paused", stage, config, checkpoint, {});
+        log_job(diag::Level::Info, stage, "Job paused", config, {{"status", "paused"}});
         return {{"schemaVersion", 1},
                 {"ok", true},
                 {"id", id},
@@ -345,8 +355,16 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     if (checkpoint.is_null() || !checkpoint.is_object()) checkpoint = json::object();
     StageClock clock;
     json warnings = json::array();
+    diag::bind_job(id, config.batch_id);
+    log_job(diag::Level::Info, "start", "Job started", config,
+            {{"input", {{"ref", config.ref}, {"foreign", config.foreign}}},
+             {"output", config.output},
+             {"kind", config.kind},
+             {"muxCodec", config.mux_codec}});
     auto fail = [&](const char *code, const std::string &message, const char *stage) {
         save_row(id, "failed", stage, config, checkpoint, message);
+        log_job(diag::Level::Error, stage, message, config,
+                {{"errorCode", code}, {"status", "failed"}, {"profile", clock.finish()}});
         return failure(code, message);
     };
     if (!config.db_path.empty()) {
@@ -361,6 +379,8 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     }
     if (mux::file_exists(config.output) && !config.overwrite) {
         save_row(id, "skipped", "prepare", config, checkpoint, "Output already exists");
+        log_job(diag::Level::Warning, "prepare", "Output already exists", config,
+                {{"errorCode", "output_exists"}, {"status", "skipped"}, {"output", config.output}});
         return {{"schemaVersion", 1},
                 {"ok", false},
                 {"id", id},
@@ -650,6 +670,8 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     checkpoint["profile"] = clock.finish();
     checkpoint["warnings"] = warnings;
     save_row(id, "completed", "done", config, checkpoint, {});
+    log_job(diag::Level::Info, "done", "Job completed", config,
+            {{"status", "completed"}, {"output", config.output}, {"profile", checkpoint["profile"]}});
     return {{"schemaVersion", 1},
             {"ok", true},
             {"id", id},
@@ -707,6 +729,8 @@ json enqueue_job(JobConfig config) {
     store::clear_command(id);
     json checkpoint = json::object();
     save_row(id, "queued", "queued", config, checkpoint, {});
+    log_job(diag::Level::Info, "queued", "Job enqueued", config,
+            {{"status", "queued"}, {"input", {{"ref", config.ref}, {"foreign", config.foreign}}}, {"output", config.output}});
     return {{"schemaVersion", 1},
             {"ok", true},
             {"id", id},
@@ -739,6 +763,7 @@ json resume_job(const std::string &id, bool defer) {
     row.error.clear();
     std::string error;
     if (!store::upsert(row, error)) return failure("store_failed", error);
+    log_job(diag::Level::Info, "queued", "Job resumed", config, {{"status", "queued"}, {"attempt", row.attempt}});
     json checkpoint = json::object();
     if (!row.checkpoint.empty()) {
         try {
@@ -797,6 +822,13 @@ json run_batch(JobConfig config) {
     if (!config.output_dir.empty()) ensure_dirs(config.output_dir);
     if (config.db_path.empty() && !config.output_dir.empty()) config.db_path = join(config.output_dir, ".audioswitch.db");
     if (!config.db_path.empty()) store::open(config.db_path);
+    if (config.batch_id.empty()) config.batch_id = diag::bind_batch();
+    diag::emit(diag::Level::Info, "batch", "start", "Batch started",
+               {{"refDir", config.ref_dir},
+                {"foreignDir", config.foreign_dir},
+                {"outputDir", config.output_dir},
+                {"pairCount", scanned["pairs"].size()}},
+               {}, config.batch_id);
     json jobs = json::array();
     int failed = 0;
     int skipped = 0;
@@ -808,6 +840,7 @@ json run_batch(JobConfig config) {
         one.foreign = join(config.foreign_dir, item["foreign"].get<std::string>());
         one.output = join(config.output_dir, item["output"].get<std::string>());
         one.job_id = item["id"].get<std::string>();
+        one.batch_id = config.batch_id;
         auto result = run_job(one);
         if (result.value("status", "") == "skipped") ++skipped;
         else if (result["ok"] == true) ++completed;
@@ -816,6 +849,8 @@ json run_batch(JobConfig config) {
                         {"output", one.output},
                         {"error", result.contains("error") ? result["error"] : json(nullptr)}});
     }
+    diag::emit(failed == 0 ? diag::Level::Info : diag::Level::Error, "batch", "done", "Batch finished",
+               {{"completed", completed}, {"skipped", skipped}, {"failed", failed}}, {}, config.batch_id);
     return {{"schemaVersion", 1},
             {"ok", failed == 0},
             {"completed", completed},
