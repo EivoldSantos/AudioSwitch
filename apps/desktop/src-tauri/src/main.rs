@@ -341,6 +341,77 @@ fn remove_generated_file(path: &str, removed: &mut Vec<String>) {
     }
 }
 
+fn remove_dir_tree(path: &Path, removed: &mut Vec<String>) {
+    if !path.exists() {
+        return;
+    }
+    if std::fs::remove_dir_all(path).is_ok() {
+        removed.push(path_str(path));
+    }
+}
+
+fn sidecar_cache_dir(output: &str) -> Option<PathBuf> {
+    if output.is_empty() {
+        return None;
+    }
+    Path::new(output).parent().map(|parent| parent.join(".avsync_cache"))
+}
+
+fn job_work_dir(id: &str, config: &Value, output: &str) -> PathBuf {
+    if let Some(work) = config.get("workDir").and_then(Value::as_str).filter(|value| !value.is_empty()) {
+        return Path::new(work).join(id);
+    }
+    let parent = Path::new(output).parent().unwrap_or_else(|| Path::new("."));
+    parent.join(".audioswitch-work").join(id)
+}
+
+fn listed_jobs(app: &AppHandle) -> Vec<Value> {
+    match audioswitch_core::job_list(&json!({"path": db_path(app)}).to_string()) {
+        Ok(listed) => listed
+            .get("jobs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn job_output_path(job: &Value) -> String {
+    job.get("output")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            job.pointer("/config/output")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default()
+}
+
+fn clear_job_caches(jobs: &[Value], extra: Option<&str>, removed: &mut Vec<String>) {
+    let mut dirs = Vec::new();
+    for job in jobs {
+        if let Some(dir) = sidecar_cache_dir(&job_output_path(job)) {
+            dirs.push(dir);
+        }
+    }
+    if let Some(path) = extra.filter(|value| !value.is_empty()) {
+        dirs.push(PathBuf::from(path));
+    }
+    dirs.sort();
+    dirs.dedup();
+    for dir in dirs {
+        remove_dir_tree(&dir, removed);
+    }
+}
+
+fn clear_preview_dir(app: &AppHandle, removed: &mut Vec<String>) {
+    let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")).join("preview");
+    remove_dir_tree(&dir, removed);
+}
+
 fn remove_preview_files(app: &AppHandle, id: &str, removed: &mut Vec<String>) {
     let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")).join("preview");
     let prefix = format!("{id}-");
@@ -390,6 +461,46 @@ fn delete_job(app: AppHandle, id: String, delete_output: Option<bool>) -> Result
         }
     }
     let mut payload = result;
+    payload["removed"] = json!(removed);
+    emit_job(&app, &payload);
+    Ok(payload)
+}
+
+#[tauri::command]
+fn clear_cache(app: AppHandle, cache_path: Option<String>) -> Result<Value, String> {
+    let jobs = listed_jobs(&app);
+    let mut removed = Vec::new();
+    clear_job_caches(&jobs, cache_path.as_deref(), &mut removed);
+    clear_preview_dir(&app, &mut removed);
+    Ok(json!({"schemaVersion": 1, "ok": true, "removed": removed}))
+}
+
+#[tauri::command]
+fn clear_all_data(app: AppHandle, cache_path: Option<String>) -> Result<Value, String> {
+    let jobs = listed_jobs(&app);
+    let mut removed = Vec::new();
+    clear_job_caches(&jobs, cache_path.as_deref(), &mut removed);
+    for job in &jobs {
+        let id = job.get("id").and_then(Value::as_str).unwrap_or("");
+        if id.is_empty() {
+            continue;
+        }
+        let config = job.get("config").cloned().unwrap_or_else(|| json!({}));
+        let output = job_output_path(job);
+        remove_dir_tree(&job_work_dir(id, &config, &output), &mut removed);
+        remove_preview_files(&app, id, &mut removed);
+    }
+    clear_preview_dir(&app, &mut removed);
+    let purged = audioswitch_core::store_purge(&json!({"path": db_path(&app)}).to_string())?;
+    if purged["ok"] != true {
+        return Ok(purged);
+    }
+    {
+        let engine = app.state::<Engine>();
+        lock_mutex(&engine.running).clear();
+        lock_mutex(&engine.previews).clear();
+    }
+    let mut payload = purged;
     payload["removed"] = json!(removed);
     emit_job(&app, &payload);
     Ok(payload)
@@ -852,7 +963,9 @@ fn main() {
             list_preview_tracks,
             peek_preview,
             preview_progress,
-            generate_preview
+            generate_preview,
+            clear_cache,
+            clear_all_data
         ])
         .run(tauri::generate_context!())
         .expect("Failed to launch AudioSwitch");

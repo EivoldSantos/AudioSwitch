@@ -128,6 +128,16 @@ export async function deleteJob(id: string, deleteOutput = false): Promise<Envel
   return invoke<Envelope>("delete_job", { id, deleteOutput });
 }
 
+export async function clearCache(cachePath?: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("clear_cache");
+  return invoke<Envelope>("clear_cache", { cachePath: cachePath || null });
+}
+
+export async function clearAllData(cachePath?: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("clear_all_data");
+  return invoke<Envelope>("clear_all_data", { cachePath: cachePath || null });
+}
+
 export async function retryJob(id: string): Promise<Envelope> {
   if (!isTauri()) return unavailable("retry_job");
   return invoke<Envelope>("retry_job", { id });

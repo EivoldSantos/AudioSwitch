@@ -1,12 +1,49 @@
-import { pickFolder } from "../engine";
+import { useState } from "react";
+import { clearAllData, clearCache, pickFolder } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
-import { Field } from "../widgets";
+import { ConfirmWipeAll, Field } from "../widgets";
 
 export function Settings() {
   const app = useApp();
   const copy = t(app.locale ?? "pt");
   const locale = app.locale ?? "pt";
+  const [wipeOpen, setWipeOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function onClearCache() {
+    setBusy(true);
+    app.setBusy(copy.settings.clearCache);
+    try {
+      const result = await clearCache(app.prefs.cachePath);
+      if (!result.ok) {
+        app.say({ kind: "error", text: result.error.message });
+        return;
+      }
+      app.say({ kind: "info", text: copy.settings.clearCacheDone });
+    } finally {
+      setBusy(false);
+      app.setBusy("");
+    }
+  }
+
+  async function onClearAll() {
+    setBusy(true);
+    app.setBusy(copy.settings.clearAll);
+    try {
+      const result = await clearAllData(app.prefs.cachePath);
+      if (!result.ok) {
+        app.say({ kind: "error", text: result.error.message });
+        return;
+      }
+      setWipeOpen(false);
+      await app.refreshJobs();
+      app.say({ kind: "info", text: copy.settings.clearAllDone });
+    } finally {
+      setBusy(false);
+      app.setBusy("");
+    }
+  }
 
   return <div className="stack">
     <section className="panel">
@@ -39,5 +76,19 @@ export function Settings() {
       </Field>
       <button type="button" className="primary" onClick={() => app.say({ kind: "info", text: copy.announce.saved })}>{copy.settings.save}</button>
     </section>
+    <section className="panel">
+      <h2>{copy.settings.data}</h2>
+      <p className="muted">{copy.settings.dataHint}</p>
+      <div className="actions">
+        <button type="button" disabled={busy} onClick={() => void onClearCache()}>{copy.settings.clearCache}</button>
+        <button type="button" className="danger" disabled={busy} onClick={() => setWipeOpen(true)}>{copy.settings.clearAll}</button>
+      </div>
+    </section>
+    {wipeOpen ? <ConfirmWipeAll
+      copy={copy}
+      busy={busy}
+      onCancel={() => { if (!busy) setWipeOpen(false); }}
+      onConfirm={() => void onClearAll()}
+    /> : null}
   </div>;
 }

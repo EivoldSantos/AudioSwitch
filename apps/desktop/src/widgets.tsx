@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { t } from "./i18n";
 import type { Copy } from "./i18n";
 import type { Locale, ProbeOk, Stream } from "./types";
+import { wipePhraseMatches } from "./wipe-phrase";
 
 export function Kebab({
   id,
@@ -98,6 +99,45 @@ export function ConfirmJobDelete({
       <div className="actions">
         <button type="button" onClick={onCancel}>{copy.common.cancel}</button>
         <button type="button" className="danger" onClick={() => onConfirm(Boolean(output) && deleteOutput)}>{copy.queue.deleteJob}</button>
+      </div>
+    </section>
+  </dialog>;
+}
+
+export function ConfirmWipeAll({
+  copy,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  copy: Copy;
+  busy?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const [phrase, setPhrase] = useState("");
+  const ready = wipePhraseMatches(phrase, copy.settings.clearAllPhrase);
+  return <dialog className="modal" open role="dialog" aria-modal="true" aria-labelledby="wipe-all-title" onClick={onCancel} onCancel={onCancel}>
+    <section className="panel" onClick={(event) => event.stopPropagation()}>
+      <h2 id="wipe-all-title">{copy.settings.clearAllTitle}</h2>
+      <p>{copy.settings.clearAllBody}</p>
+      <Field label={copy.settings.clearAllPlaceholder}>
+        <input
+          value={phrase}
+          autoComplete="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          disabled={busy}
+          autoFocus
+          onChange={(event) => setPhrase(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && ready && !busy) onConfirm();
+          }}
+        />
+      </Field>
+      <div className="actions">
+        <button type="button" onClick={onCancel} disabled={busy}>{copy.common.cancel}</button>
+        <button type="button" className="danger" disabled={!ready || busy} onClick={onConfirm}>{copy.settings.clearAll}</button>
       </div>
     </section>
   </dialog>;
