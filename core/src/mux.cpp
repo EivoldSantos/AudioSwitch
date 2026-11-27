@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <utility>
 
@@ -696,9 +697,15 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
                 error = "Cannot copy stream parameters";
                 return false;
             }
+            if (file > 0 && type == AVMEDIA_TYPE_AUDIO) {
+                // The reference already carries the default audio. Marking the
+                // added track default as well leaves players with two defaults
+                // and often a silent "second" track.
+                out_stream->disposition &= ~AV_DISPOSITION_DEFAULT;
+            }
             if (item.stamp_language && !item.language.empty()) {
                 av_dict_set(&out_stream->metadata, "language", item.language.c_str(), 0);
-                out_stream->disposition |= AV_DISPOSITION_DEFAULT;
+                if (type == AVMEDIA_TYPE_SUBTITLE) out_stream->disposition |= AV_DISPOSITION_DEFAULT;
             }
             if (item.stamp_language && !item.title.empty() && !clean_titles) {
                 av_dict_set(&out_stream->metadata, "title", item.title.c_str(), 0);
@@ -722,10 +729,16 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
         return false;
     }
 
-    PacketPtr packet(av_packet_alloc());
-    if (!packet) {
-        error = "Cannot allocate packet";
-        return false;
+    std::vector<PacketPtr> queued;
+    queued.reserve(inputs.size());
+    std::vector<char> alive(inputs.size(), 0);
+    for (size_t file = 0; file < inputs.size(); ++file) {
+        PacketPtr pkt(av_packet_alloc());
+        if (!pkt) {
+            error = "Cannot allocate packet";
+            return false;
+        }
+        queued.push_back(std::move(pkt));
     }
     std::vector<double> sizes;
     double total_size = 0;
@@ -736,42 +749,84 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
             total_size += sizes.back();
         }
     }
-    double copied = 0;
-    for (size_t file = 0; file < inputs.size(); ++file) {
+
+    auto load_mapped = [&](size_t file) -> int {
         auto &item = inputs[file];
+        AVPacket *packet = queued[file].get();
+        av_packet_unref(packet);
         for (;;) {
-            const int read_status = read_frame(item.ctx.get(), packet.get(), error);
-            if (read_status == 0) break;
-            if (read_status < 0) return false;
-            if (progress && packet->pos >= 0 && sizes[file] > 1) {
-                progress((copied + std::min<double>(packet->pos, sizes[file])) / total_size);
+            const int read_status = read_frame(item.ctx.get(), packet, error);
+            if (read_status == 0) {
+                alive[file] = 0;
+                return 0;
             }
+            if (read_status < 0) return -1;
             const int in_index = packet->stream_index;
             if (in_index < 0 || in_index >= static_cast<int>(item.map.size()) || item.map[in_index] < 0) {
-                av_packet_unref(packet.get());
+                av_packet_unref(packet);
                 continue;
             }
             AVStream *in_stream = item.ctx->streams[in_index];
             AVStream *out_stream = output->streams[item.map[in_index]];
-            av_packet_rescale_ts(packet.get(), in_stream->time_base, out_stream->time_base);
+            av_packet_rescale_ts(packet, in_stream->time_base, out_stream->time_base);
             if (item.start_seconds != 0) {
-                const auto offset = static_cast<int64_t>(std::llround(item.start_seconds / av_q2d(out_stream->time_base)));
+                const auto offset =
+                    static_cast<int64_t>(std::llround(item.start_seconds / av_q2d(out_stream->time_base)));
                 if (packet->pts != AV_NOPTS_VALUE) packet->pts += offset;
                 if (packet->dts != AV_NOPTS_VALUE) packet->dts += offset;
             }
             packet->stream_index = out_stream->index;
             packet->pos = -1;
-            status = av_interleaved_write_frame(output.get(), packet.get());
-            av_packet_unref(packet.get());
-            if (status < 0) {
-                error = "Mux write failed: " + av_message(status);
-                return false;
+            alive[file] = 1;
+            return 1;
+        }
+    };
+
+    for (size_t file = 0; file < inputs.size(); ++file) {
+        if (load_mapped(file) < 0) return false;
+    }
+
+    auto order_ts = [&](size_t file) -> int64_t {
+        const AVPacket *packet = queued[file].get();
+        const int64_t ts = packet->dts != AV_NOPTS_VALUE ? packet->dts
+                           : packet->pts != AV_NOPTS_VALUE ? packet->pts
+                                                           : AV_NOPTS_VALUE;
+        if (ts == AV_NOPTS_VALUE) return std::numeric_limits<int64_t>::max() / 4;
+        const int out_index = packet->stream_index;
+        if (out_index < 0 || out_index >= static_cast<int>(output->nb_streams)) return ts;
+        return av_rescale_q(ts, output->streams[out_index]->time_base, AV_TIME_BASE_Q);
+    };
+
+    while (true) {
+        int best = -1;
+        int64_t best_ts = std::numeric_limits<int64_t>::max();
+        for (size_t file = 0; file < inputs.size(); ++file) {
+            if (!alive[file]) continue;
+            const int64_t ts = order_ts(file);
+            if (best < 0 || ts < best_ts) {
+                best = static_cast<int>(file);
+                best_ts = ts;
             }
         }
-        if (progress) {
-            copied += sizes[file];
-            progress(copied / total_size);
+        if (best < 0) break;
+        if (progress && total_size > 0) {
+            double now = 0;
+            for (size_t file = 0; file < inputs.size(); ++file) {
+                if (!inputs[file].ctx->pb || sizes[file] <= 1) {
+                    now += alive[file] ? 0.0 : sizes[file];
+                    continue;
+                }
+                const double pos = static_cast<double>(avio_tell(inputs[file].ctx->pb));
+                now += std::min(sizes[file], std::max(0.0, pos));
+            }
+            progress(now / total_size);
         }
+        status = av_interleaved_write_frame(output.get(), queued[static_cast<size_t>(best)].get());
+        if (status < 0) {
+            error = "Mux write failed: " + av_message(status);
+            return false;
+        }
+        if (load_mapped(static_cast<size_t>(best)) < 0) return false;
     }
     status = av_write_trailer(output.get());
     if (status < 0) {
