@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <cwctype>
 #include <fstream>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -463,16 +464,116 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     select.foreign_lang = config.foreign_lang;
     select.ref_stream_index = parse_index(config.ref_stream_idx);
     select.foreign_stream_index = parse_index(config.foreign_stream_idx);
-    // Indices da referencia vivem no probe da referencia.
     tracks::SelectRequest ref_select = select;
     ref_select.streams.clear();
     for (const auto &item : ref_probe["streams"]) ref_select.streams.push_back(stream_from_json(item));
-    auto ref_chosen = tracks::select_tracks(ref_select);
-    auto foreign_chosen = tracks::select_tracks(select);
-    if (!foreign_chosen.ok) return fail(foreign_chosen.error_code.c_str(), foreign_chosen.error_message, "tracks");
-    const int ref_index = ref_chosen.ref_index.value_or(ref_chosen.foreign_index.value_or(-1));
+
+    int ref_index = -1;
+    std::vector<tracks::Selected> foreign_tracks;
+    std::vector<int> mux_foreign_indices;
+    bool filter_ref_audio = false;
+    std::vector<int> keep_ref_audio;
+    if (!config.output_tracks.empty() || !config.diagnostic_tracks.empty()) {
+        tracks::PlanRequest plan;
+        plan.ref_streams = ref_select.streams;
+        plan.foreign_streams = select.streams;
+        plan.skip_diagnostic = config.skip_diagnostic;
+        plan.output_path = config.output;
+        plan.mux_codec = config.mux_codec;
+        for (const auto &pick : config.diagnostic_tracks) plan.diagnostic.push_back({pick.role, pick.index});
+        for (const auto &pick : config.output_tracks) plan.output.push_back({pick.role, pick.index});
+        auto planned = tracks::plan_tracks(plan);
+        for (const auto &warning : planned.warnings) {
+            warnings.push_back({{"code", warning.code},
+                                {"message", warning.message},
+                                {"role", warning.role},
+                                {"index", warning.index}});
+            log_job(diag::Level::Warning, "tracks", warning.message, config,
+                    {{"errorCode", warning.code}, {"role", warning.role}, {"index", warning.index}});
+        }
+        if (!planned.ok) return fail(planned.error_code.c_str(), planned.error_message, "tracks");
+        ref_index = planned.ref_index;
+        foreign_tracks = planned.sync_tracks;
+        mux_foreign_indices = planned.mux_foreign_indices;
+        filter_ref_audio = planned.filter_reference_audio;
+        keep_ref_audio = planned.keep_reference_audio;
+        if (foreign_tracks.empty() && planned.matching_foreign_index >= 0) {
+            tracks::Selected matching;
+            matching.stream_index = planned.matching_foreign_index;
+            for (const auto &stream : plan.foreign_streams) {
+                if (stream.index == planned.matching_foreign_index) {
+                    matching.language = stream.language;
+                    matching.title = stream.title;
+                    break;
+                }
+            }
+            foreign_tracks.push_back(matching);
+        }
+    } else {
+        auto ref_chosen = tracks::select_tracks(ref_select);
+        auto foreign_chosen = tracks::select_tracks(select);
+        if (!foreign_chosen.ok) return fail(foreign_chosen.error_code.c_str(), foreign_chosen.error_message, "tracks");
+        ref_index = ref_chosen.ref_index.value_or(ref_chosen.foreign_index.value_or(-1));
+        foreign_tracks = foreign_chosen.tracks;
+        for (const auto &track : foreign_tracks) mux_foreign_indices.push_back(track.stream_index);
+    }
     if (ref_index < 0) return fail("no_ref_audio", "Reference audio track was not found", "tracks");
-    if (foreign_chosen.tracks.empty()) return fail("no_foreign_audio", "No foreign audio tracks selected", "tracks");
+    if (foreign_tracks.empty()) return fail("no_foreign_audio", "No foreign audio tracks selected", "tracks");
+
+    std::vector<mux::UpmixTrack> upmix;
+    std::vector<int> upmix_foreign;
+    if (config.upmix_enabled) {
+        if (config.upmix_tracks.empty()) return fail("invalid_upmix", "Select stereo tracks for upmix", "tracks");
+        for (const auto &output : {config.output, config.output_audio}) {
+            if (output.empty()) continue;
+            for (const auto &input : {config.ref, config.foreign}) {
+                std::error_code ec;
+                if (std::filesystem::equivalent(std::filesystem::u8path(output), std::filesystem::u8path(input), ec)) {
+                    return fail("invalid_upmix", "The output must not overwrite an input file", "tracks");
+                }
+            }
+        }
+        std::vector<int> upmix_ref;
+        for (const auto &pick : config.upmix_tracks) {
+            const bool ref = pick.role == "ref";
+            const auto &streams = ref ? ref_probe["streams"] : foreign_probe["streams"];
+            const auto &selected = ref ? keep_ref_audio : mux_foreign_indices;
+            const auto item = std::find_if(streams.begin(), streams.end(), [&](const json &stream) {
+                return stream.value("index", -1) == pick.index && stream.value("type", "") == "audio";
+            });
+            if (item == streams.end() || ((!ref || filter_ref_audio) &&
+                std::find(selected.begin(), selected.end(), pick.index) == selected.end())) {
+                return fail("invalid_upmix", "Upmix track is not selected for the final file: " +
+                            pick.role + " #" + std::to_string(pick.index), "tracks");
+            }
+            const auto layout = item->value("channelLayout", std::string());
+            if (item->value("channels", 0) != 2 || (!layout.empty() && layout != "stereo")) {
+                return fail("invalid_upmix", "Selected track is not stereo: " +
+                            pick.role + " #" + std::to_string(pick.index), "tracks");
+            }
+            auto &indices = ref ? upmix_ref : upmix_foreign;
+            if (std::find(indices.begin(), indices.end(), pick.index) != indices.end()) continue;
+            indices.push_back(pick.index);
+            if (ref) {
+                mux::AddedTrack source;
+                source.path = config.ref;
+                if ((*item)["language"].is_string()) source.language = (*item)["language"].get<std::string>();
+                if ((*item)["title"].is_string()) source.title = (*item)["title"].get<std::string>();
+                source.start_seconds = item->value("startSeconds", 0.0);
+                upmix.push_back({std::move(source), pick.index});
+            }
+        }
+        if (!config.upmix_keep_stereo && !upmix_ref.empty()) {
+            if (!filter_ref_audio) {
+                for (const auto &stream : ref_select.streams)
+                    if (stream.type == "audio") keep_ref_audio.push_back(stream.index);
+                filter_ref_audio = true;
+            }
+            for (int index : upmix_ref) {
+                keep_ref_audio.erase(std::remove(keep_ref_audio.begin(), keep_ref_audio.end(), index), keep_ref_audio.end());
+            }
+        }
+    }
 
     const std::string work = work_path(config, id);
     std::string dir_error;
@@ -492,7 +593,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     }
     clock.lap("prepare");
 
-    const double track_share = 17.0 / (foreign_chosen.tracks.size() + 1);
+    const double track_share = 17.0 / (foreign_tracks.size() + 1);
     const std::string ref_wav = join(work, "ref.wav");
     audio::ExtractAudioRequest ref_extract{config.ref, ref_index, audio::kDefaultRate, audio::kDefaultChannels, ref_wav};
     ref_extract.cancel = [&] { return cancel_requested(id); };
@@ -511,7 +612,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     audio_bounds.ref_start = ref_bounds.start;
     audio_bounds.ref_end = ref_bounds.end;
     int track_n = 0;
-    for (const auto &track : foreign_chosen.tracks) {
+    for (const auto &track : foreign_tracks) {
         const std::string wav = join(work, "foreign-" + std::to_string(track_n++) + ".wav");
         audio::ExtractAudioRequest foreign_extract{config.foreign, track.stream_index, audio::kDefaultRate,
                                                   audio::kDefaultChannels, wav};
@@ -628,6 +729,10 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     for (const auto &anchor : segmented.anchors) times.emplace_back(anchor.ref, anchor.foreign);
     int out_n = 0;
     for (const auto &item : foreign_wavs) {
+        if (std::find(mux_foreign_indices.begin(), mux_foreign_indices.end(), item.first.stream_index) ==
+            mux_foreign_indices.end()) {
+            continue;
+        }
         const std::string synced = config.output_audio.empty() || out_n > 0
                                        ? join(work, "synced-" + std::to_string(out_n) + ".wav")
                                        : config.output_audio;
@@ -647,7 +752,13 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         added.path = synced;
         added.language = item.first.language.empty() ? config.foreign_lang : item.first.language;
         if (added.language.empty()) added.language = "und";
-        synced_audio.push_back(std::move(added));
+        added.title = item.first.title;
+        const bool upmix_selected = std::find(upmix_foreign.begin(), upmix_foreign.end(),
+                                              item.first.stream_index) != upmix_foreign.end();
+        if (upmix_selected) {
+            upmix.push_back({added, -1});
+        }
+        if (!upmix_selected || config.upmix_keep_stereo) synced_audio.push_back(std::move(added));
         ++out_n;
     }
     clock.lap("sync");
@@ -714,10 +825,18 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     mux_request.bitrate = config.mux_bitrate;
     mux_request.overwrite = config.overwrite;
     mux_request.clean_track_names = config.clean_track_names;
+    mux_request.filter_reference_audio = filter_ref_audio;
+    mux_request.keep_reference_audio = keep_ref_audio;
+    mux_request.upmix = std::move(upmix);
+    mux_request.upmix_codec = config.upmix_codec;
+    mux_request.upmix_bitrate = config.upmix_bitrate;
+    mux_request.upmix_work_dir = work;
     mux_request.cancel = [&] { return cancel_requested(id); };
     progress.report("wait_mux", 85);
     mux_request.progress = [&](const char *step, double fraction) {
-        if (std::string_view(step) == "encode_audio") progress.report(step, 85 + fraction * 5);
+        if (std::string_view(step) == "upmix_audio") progress.report(step, 87 + fraction * 3);
+        else if (std::string_view(step) == "encode_audio")
+            progress.report(step, 85 + fraction * (mux_request.upmix.empty() ? 5 : 2));
         else if (std::string_view(step) == "mux_streams") progress.report(step, 90 + fraction * 7);
         else progress.report(step, 97);
     };
@@ -731,8 +850,11 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         mux::ExtractSyncedRequest extract;
         extract.output_video = config.output;
         extract.reference = config.ref;
-        extract.audio_count = config.extract_audio ? static_cast<int>(synced_audio.size()) : 0;
+        extract.audio_count = config.extract_audio ? static_cast<int>(synced_audio.size() + mux_request.upmix.size()) : 0;
         extract.subtitle_count = config.extract_subtitles ? static_cast<int>(subtitles.size()) : 0;
+        if (mux_request.filter_reference_audio) {
+            extract.retained_reference_audio_count = static_cast<int>(mux_request.keep_reference_audio.size());
+        }
         extract.progress = progress.range("export_tracks", 98, 99);
         auto extracted = mux::extract_synced(extract);
         if (!extracted.ok) return fail(extracted.error_code.c_str(), extracted.error, "extract");

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 #include <sstream>
 
 namespace audioswitch::tracks {
@@ -177,6 +178,163 @@ SelectResult select_tracks(const SelectRequest &request) {
         result.error_code = "stream_not_found";
         result.error_message = "Could not determine audio stream index.";
     }
+    return result;
+}
+
+namespace {
+
+std::string extension_of(const std::string &path) {
+    const auto slash = path.find_last_of("\\/");
+    const auto name = slash == std::string::npos ? path : path.substr(slash + 1);
+    const auto dot = name.find_last_of('.');
+    if (dot == std::string::npos || dot == 0) return {};
+    return to_lower(name.substr(dot));
+}
+
+const Stream *find_audio(const std::vector<Stream> &streams, int index) {
+    for (const auto &stream : streams) {
+        if (stream.index == index && is_audio(stream)) return &stream;
+    }
+    return nullptr;
+}
+
+std::string role_label(const std::string &role) { return role == "ref" ? "reference" : "foreign"; }
+
+}  // namespace
+
+bool audio_codec_fits_container(const std::string &codec, const std::string &output_path, bool copied) {
+    const auto ext = extension_of(output_path);
+    const auto name = to_lower(codec);
+    if (ext.empty() || ext == ".mkv" || ext == ".mka" || ext == ".mks") return true;
+    if (!copied) {
+        return name == "aac" || name == "ac3" || name == "eac3" || name == "mp3" || name.empty();
+    }
+    if (ext == ".mp4" || ext == ".m4v" || ext == ".m4a") {
+        return name == "aac" || name == "ac3" || name == "eac3" || name == "mp3" || name == "alac" ||
+               name == "mp4a" || name == "mp4als";
+    }
+    return true;
+}
+
+PlanResult plan_tracks(const PlanRequest &request) {
+    PlanResult result;
+    auto fail = [&](const char *code, const std::string &message) {
+        result.ok = false;
+        result.error_code = code;
+        result.error_message = message;
+        return result;
+    };
+
+    const auto ref_audios = audio_streams(request.ref_streams);
+    const auto foreign_audios = audio_streams(request.foreign_streams);
+    if (ref_audios.empty()) return fail("no_ref_audio", "Reference has no audio streams");
+    if (foreign_audios.empty()) return fail("no_foreign_audio", "Foreign file has no audio streams");
+
+    auto resolve = [&](const Pick &pick, bool for_output) -> const Stream * {
+        const bool ref = pick.role == "ref";
+        const auto &streams = ref ? request.ref_streams : request.foreign_streams;
+        const auto *found = find_audio(streams, pick.index);
+        if (!found) {
+            result.warnings.push_back({pick.role, pick.index, "missing_stream",
+                                       "Audio stream " + std::to_string(pick.index) + " was not found in the " +
+                                           role_label(pick.role) + " file"});
+            return nullptr;
+        }
+        if (for_output && !audio_codec_fits_container(found->codec, request.output_path, ref)) {
+            result.warnings.push_back({pick.role, pick.index, "incompatible_codec",
+                                       "Codec " + found->codec + " of " + role_label(pick.role) + " stream " +
+                                           std::to_string(pick.index) + " may not fit the output container"});
+            if (ref && (extension_of(request.output_path) == ".mp4" || extension_of(request.output_path) == ".m4v")) {
+                result.error_code = "incompatible_codec";
+                result.error_message = result.warnings.back().message;
+            }
+        }
+        return found;
+    };
+
+    std::set<std::pair<std::string, int>> seen_output;
+    std::vector<Pick> unique_output;
+    for (const auto &pick : request.output) {
+        if (pick.role != "ref" && pick.role != "foreign") continue;
+        if (pick.index < 0) continue;
+        if (!seen_output.insert({pick.role, pick.index}).second) continue;
+        unique_output.push_back(pick);
+    }
+    if (unique_output.empty()) {
+        return fail("no_output_audio", "Select at least one audio track for the final file");
+    }
+
+    std::set<std::pair<std::string, int>> seen_diag;
+    std::vector<Pick> unique_diag;
+    for (const auto &pick : request.diagnostic) {
+        if (pick.role != "ref" && pick.role != "foreign") continue;
+        if (pick.index < 0) continue;
+        if (!seen_diag.insert({pick.role, pick.index}).second) continue;
+        unique_diag.push_back(pick);
+    }
+    if (unique_diag.empty() && !request.skip_diagnostic) {
+        result.warnings.push_back({"", -1, "no_diagnostic",
+                                   "No diagnostic tracks selected; preview will be skipped"});
+    }
+
+    for (const auto &pick : unique_diag) {
+        if (!resolve(pick, false)) {
+            return fail("missing_stream", result.warnings.empty() ? "Diagnostic track is missing"
+                                                                  : result.warnings.back().message);
+        }
+    }
+
+    std::set<int> mux_foreign;
+    std::set<int> keep_ref;
+    for (const auto &pick : unique_output) {
+        const auto *found = resolve(pick, true);
+        if (!found) {
+            return fail("missing_stream", result.warnings.empty() ? "Output track is missing"
+                                                                  : result.warnings.back().message);
+        }
+        if (!result.error_code.empty()) return fail(result.error_code.c_str(), result.error_message);
+        if (pick.role == "foreign") {
+            Selected selected;
+            selected.stream_index = found->index;
+            selected.language = stored_language(*found).value_or("");
+            selected.title = found->title;
+            if (mux_foreign.insert(found->index).second) {
+                result.sync_tracks.push_back(selected);
+                result.mux_foreign_indices.push_back(found->index);
+            }
+        } else {
+            keep_ref.insert(found->index);
+        }
+    }
+    if (result.sync_tracks.empty() && keep_ref.empty()) {
+        return fail("no_output_audio", "Select at least one audio track for the final file");
+    }
+
+    result.keep_reference_audio.assign(keep_ref.begin(), keep_ref.end());
+    result.filter_reference_audio = true;
+
+    auto first_ref = [&](const std::vector<Pick> &picks) -> int {
+        for (const auto &pick : picks) {
+            if (pick.role == "ref" && find_audio(request.ref_streams, pick.index)) return pick.index;
+        }
+        return -1;
+    };
+    result.ref_index = first_ref(unique_diag);
+    if (result.ref_index < 0) result.ref_index = first_ref(unique_output);
+    if (result.ref_index < 0) result.ref_index = ref_audios.front().index;
+
+    auto first_foreign = [&](const std::vector<Pick> &picks) -> int {
+        for (const auto &pick : picks) {
+            if (pick.role == "foreign" && find_audio(request.foreign_streams, pick.index)) return pick.index;
+        }
+        return -1;
+    };
+    result.matching_foreign_index = first_foreign(unique_output);
+    if (result.matching_foreign_index < 0) result.matching_foreign_index = first_foreign(unique_diag);
+    if (result.matching_foreign_index < 0) result.matching_foreign_index = foreign_audios.front().index;
+
+    result.ok = result.ref_index >= 0;
+    if (!result.ok) return fail("no_ref_audio", "Reference audio track was not found");
     return result;
 }
 

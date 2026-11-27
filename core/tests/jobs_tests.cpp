@@ -55,6 +55,9 @@ static void test_config_roundtrip() {
                 {"refLang", "eng"},
                 {"foreignLang", "por"},
                 {"foreignTracks", "all"},
+                {"diagnosticTracks", json::array({json({{"role", "ref"}, {"index", 1}})})},
+                {"outputTracks", json::array({json({{"role", "foreign"}, {"index", 2}})})},
+                {"skipDiagnostic", true},
                 {"sceneThreshold", 0.3},
                 {"useCache", false},
                 {"overwrite", true}};
@@ -63,12 +66,17 @@ static void test_config_roundtrip() {
     CHECK(config.ref_dir == "r");
     CHECK(config.foreign_lang == "por");
     CHECK(config.foreign_tracks == "all");
+    CHECK(config.diagnostic_tracks.size() == 1 && config.diagnostic_tracks[0].index == 1);
+    CHECK(config.output_tracks.size() == 1 && config.output_tracks[0].role == "foreign");
+    CHECK(config.skip_diagnostic);
     CHECK(config.scene_threshold == 0.3);
     CHECK(!config.use_cache);
     CHECK(config.overwrite);
     auto back = job_config_from_json(job_config_to_json(config));
     CHECK(back.ref_lang == "eng");
     CHECK(back.mux_codec == "aac");
+    CHECK(back.output_tracks.size() == 1 && back.output_tracks[0].index == 2);
+    CHECK(back.skip_diagnostic);
 }
 
 static void test_pairing_goldens() {

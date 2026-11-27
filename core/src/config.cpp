@@ -65,6 +65,42 @@ JobConfig job_config_from_json(const json &value) {
     config.ref_stream_idx = str(value, "refStreamIdx");
     config.foreign_stream_idx = str(value, "foreignStreamIdx");
     config.foreign_tracks = str(value, "foreignTracks", "primary");
+    if (value.contains("diagnosticTracks") && value["diagnosticTracks"].is_array()) {
+        for (const auto &item : value["diagnosticTracks"]) {
+            if (!item.is_object()) continue;
+            JobConfig::TrackPick pick;
+            pick.role = str(item, "role");
+            pick.index = integer(item, "index", -1);
+            if ((pick.role == "ref" || pick.role == "foreign") && pick.index >= 0) {
+                config.diagnostic_tracks.push_back(std::move(pick));
+            }
+        }
+    }
+    if (value.contains("outputTracks") && value["outputTracks"].is_array()) {
+        for (const auto &item : value["outputTracks"]) {
+            if (!item.is_object()) continue;
+            JobConfig::TrackPick pick;
+            pick.role = str(item, "role");
+            pick.index = integer(item, "index", -1);
+            if ((pick.role == "ref" || pick.role == "foreign") && pick.index >= 0) {
+                config.output_tracks.push_back(std::move(pick));
+            }
+        }
+    }
+    config.upmix_enabled = flag(value, "upmixEnabled", false);
+    config.upmix_keep_stereo = flag(value, "upmixKeepStereo", true);
+    config.upmix_codec = str(value, "upmixCodec", "eac3");
+    config.upmix_bitrate = integer(value, "upmixBitrate", 640);
+    if (value.contains("upmixTracks") && value["upmixTracks"].is_array()) {
+        for (const auto &item : value["upmixTracks"]) {
+            if (!item.is_object()) continue;
+            JobConfig::TrackPick pick{str(item, "role"), integer(item, "index", -1)};
+            if ((pick.role == "ref" || pick.role == "foreign") && pick.index >= 0) {
+                config.upmix_tracks.push_back(std::move(pick));
+            }
+        }
+    }
+    config.skip_diagnostic = flag(value, "skipDiagnostic", false);
     config.auto_detect = flag(value, "autoDetect", true);
     config.output_audio = str(value, "outputAudio");
     config.output_csv = str(value, "outputCsv");
@@ -108,6 +144,14 @@ JobConfig job_config_from_json(const json &value) {
     return config;
 }
 
+json picks_json(const std::vector<JobConfig::TrackPick> &picks) {
+    json out = json::array();
+    for (const auto &pick : picks) {
+        out.push_back({{"role", pick.role}, {"index", pick.index}});
+    }
+    return out;
+}
+
 json job_config_to_json(const JobConfig &config) {
     return {{"schemaVersion", config.schema_version},
             {"kind", config.kind},
@@ -124,6 +168,14 @@ json job_config_to_json(const JobConfig &config) {
             {"refStreamIdx", config.ref_stream_idx},
             {"foreignStreamIdx", config.foreign_stream_idx},
             {"foreignTracks", config.foreign_tracks},
+            {"diagnosticTracks", picks_json(config.diagnostic_tracks)},
+            {"outputTracks", picks_json(config.output_tracks)},
+            {"upmixEnabled", config.upmix_enabled},
+            {"upmixKeepStereo", config.upmix_keep_stereo},
+            {"upmixCodec", config.upmix_codec},
+            {"upmixBitrate", config.upmix_bitrate},
+            {"upmixTracks", picks_json(config.upmix_tracks)},
+            {"skipDiagnostic", config.skip_diagnostic},
             {"autoDetect", config.auto_detect},
             {"outputAudio", config.output_audio},
             {"outputCsv", config.output_csv},

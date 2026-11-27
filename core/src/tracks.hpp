@@ -20,6 +20,7 @@ struct Stream {
 struct Selected {
     int stream_index = -1;
     std::string language;  // vazio quando o legado guarda None
+    std::string title;
 };
 
 struct SelectRequest {
@@ -48,5 +49,43 @@ bool valid_language(const std::string &code);
 std::optional<int> find_audio_by_lang(const std::vector<Stream> &streams, const std::string &lang,
                                       bool *fallback);
 SelectResult select_tracks(const SelectRequest &request);
+
+struct Pick {
+    std::string role;
+    int index = -1;
+};
+
+struct PlanRequest {
+    std::vector<Stream> ref_streams;
+    std::vector<Stream> foreign_streams;
+    std::vector<Pick> diagnostic;
+    std::vector<Pick> output;
+    bool skip_diagnostic = false;
+    std::string output_path;
+    std::string mux_codec = "aac";
+};
+
+struct PlanWarning {
+    std::string role;
+    int index = -1;
+    std::string code;
+    std::string message;
+};
+
+struct PlanResult {
+    bool ok = false;
+    std::string error_code;
+    std::string error_message;
+    std::vector<PlanWarning> warnings;
+    int ref_index = -1;
+    int matching_foreign_index = -1;
+    std::vector<Selected> sync_tracks;
+    std::vector<int> mux_foreign_indices;
+    std::vector<int> keep_reference_audio;
+    bool filter_reference_audio = false;
+};
+
+bool audio_codec_fits_container(const std::string &codec, const std::string &output_path, bool copied);
+PlanResult plan_tracks(const PlanRequest &request);
 
 }  // namespace audioswitch::tracks

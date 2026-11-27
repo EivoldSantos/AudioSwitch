@@ -3,6 +3,7 @@
 #include "json_util.hpp"
 
 #include <string>
+#include <vector>
 
 namespace audioswitch {
 
@@ -22,6 +23,13 @@ struct JobConfig {
     std::string ref_stream_idx;
     std::string foreign_stream_idx;
     std::string foreign_tracks = "primary";
+    struct TrackPick {
+        std::string role;
+        int index = -1;
+    };
+    std::vector<TrackPick> diagnostic_tracks;
+    std::vector<TrackPick> output_tracks;
+    bool skip_diagnostic = false;
     bool auto_detect = true;
     std::string output_audio;
     std::string output_csv;
@@ -46,6 +54,11 @@ struct JobConfig {
     double min_segment_duration = 5;
     double first_segment_adjust = 0;
     double last_segment_adjust = 0;
+    bool upmix_enabled = false;
+    bool upmix_keep_stereo = true;
+    std::string upmix_codec = "eac3";
+    int upmix_bitrate = 640;
+    std::vector<TrackPick> upmix_tracks;
     std::string mux_codec = "aac";
     std::string mux_bitrate = "192k";
     bool clean_track_names = false;

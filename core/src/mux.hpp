@@ -19,6 +19,13 @@ using json = nlohmann::json;
 struct AddedTrack {
     std::string path;
     std::string language;
+    std::string title;
+    double start_seconds = 0;
+};
+
+struct UpmixTrack {
+    AddedTrack source;
+    int stream_index = -1;  // -1 selects the synced WAV's only audio stream.
 };
 
 struct MuxRequest {
@@ -30,6 +37,12 @@ struct MuxRequest {
     std::string bitrate = "192k";
     bool overwrite = false;
     bool clean_track_names = false;
+    bool filter_reference_audio = false;
+    std::vector<int> keep_reference_audio;
+    std::vector<UpmixTrack> upmix;
+    std::string upmix_codec = "eac3";
+    int upmix_bitrate = 640;
+    std::string upmix_work_dir;
     bool verify_reentrancy = false;
     std::function<bool()> cancel;
     std::function<void(const char *, double)> progress;
@@ -40,6 +53,7 @@ struct ExtractSyncedRequest {
     std::string reference;
     int audio_count = 0;
     int subtitle_count = 0;
+    int retained_reference_audio_count = -1;
     std::function<void(double)> progress;
 };
 

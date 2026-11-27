@@ -136,6 +136,44 @@ static void test_tracks() {
     none.foreign_tracks = "7,8";
     selected = tr::select_tracks(none);
     CHECK(!selected.ok && selected.error_code == "no_valid_tracks");
+
+    std::vector<tr::Stream> ref = {
+        {0, "video", "h264", "", ""},
+        {1, "audio", "aac", "eng", "English 5.1"},
+    };
+    tr::PlanRequest plan;
+    plan.ref_streams = ref;
+    plan.foreign_streams = streams;
+    plan.output_path = "out.mkv";
+    plan.diagnostic = {{"ref", 1}, {"foreign", 1}};
+    plan.output = {{"foreign", 2}, {"foreign", 2}, {"ref", 1}};
+    auto planned = tr::plan_tracks(plan);
+    CHECK(planned.ok);
+    CHECK(planned.ref_index == 1);
+    CHECK(planned.mux_foreign_indices.size() == 1 && planned.mux_foreign_indices[0] == 2);
+    CHECK(planned.keep_reference_audio.size() == 1 && planned.keep_reference_audio[0] == 1);
+    CHECK(planned.filter_reference_audio);
+    CHECK(planned.sync_tracks.size() == 1 && planned.sync_tracks[0].title == "Doblaje ES");
+    CHECK(planned.mux_foreign_indices.size() == 1);
+
+    tr::PlanRequest ref_only = plan;
+    ref_only.output = {{"ref", 1}};
+    ref_only.diagnostic = {{"foreign", 1}};
+    planned = tr::plan_tracks(ref_only);
+    CHECK(planned.ok);
+    CHECK(planned.mux_foreign_indices.empty());
+    CHECK(planned.matching_foreign_index == 1);
+    CHECK(planned.keep_reference_audio.size() == 1 && planned.keep_reference_audio[0] == 1);
+
+    tr::PlanRequest missing = plan;
+    missing.output = {{"foreign", 9}};
+    planned = tr::plan_tracks(missing);
+    CHECK(!planned.ok && planned.error_code == "missing_stream");
+
+    tr::PlanRequest empty_out = plan;
+    empty_out.output.clear();
+    planned = tr::plan_tracks(empty_out);
+    CHECK(!planned.ok && planned.error_code == "no_output_audio");
 }
 
 static void test_wav_bounds() {

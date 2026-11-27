@@ -24,6 +24,9 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavcodec/codec_desc.h>
 #include <libavformat/avformat.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersink.h>
+#include <libavfilter/buffersrc.h>
 #include <libavutil/audio_fifo.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/hash.h>
@@ -191,11 +194,14 @@ void write_preview_progress(const std::string &output, double percent, const cha
 }
 
 bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCodecID codec_id, int bitrate,
-                std::string &error, const std::function<void(double)> &progress = {}) {
+                std::string &error, const std::function<void(double)> &progress = {},
+                const UpmixTrack *upmix = nullptr, const std::function<bool()> &cancel = {}) {
     FormatPtr input;
     if (!open_input(wav_path, input, error)) return false;
-    const int in_index = first_stream(input.get(), AVMEDIA_TYPE_AUDIO);
-    if (in_index < 0) {
+    const int in_index = upmix && upmix->stream_index >= 0
+                             ? upmix->stream_index : first_stream(input.get(), AVMEDIA_TYPE_AUDIO);
+    if (in_index < 0 || static_cast<unsigned>(in_index) >= input->nb_streams ||
+        input->streams[in_index]->codecpar->codec_type != AVMEDIA_TYPE_AUDIO) {
         error = "WAV has no audio stream";
         return false;
     }
@@ -223,7 +229,19 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
     } else {
         av_channel_layout_copy(&enc->ch_layout, &dec->ch_layout);
     }
-    enc->sample_rate = dec->sample_rate ? dec->sample_rate : 48000;
+    if (upmix) {
+        const AVChannelLayout stereo = AV_CHANNEL_LAYOUT_STEREO;
+        if (dec->ch_layout.nb_channels != 2 ||
+            (dec->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC &&
+             av_channel_layout_compare(&dec->ch_layout, &stereo) != 0)) {
+            error = "Upmix requires stereo input";
+            return false;
+        }
+        av_channel_layout_uninit(&enc->ch_layout);
+        const AVChannelLayout surround = AV_CHANNEL_LAYOUT_5POINT1_BACK;
+        av_channel_layout_copy(&enc->ch_layout, &surround);
+    }
+    enc->sample_rate = upmix ? 48000 : dec->sample_rate ? dec->sample_rate : 48000;
     enc->bit_rate = bitrate;
     enc->time_base = {1, enc->sample_rate};
     const AVSampleFormat *fmts = nullptr;
@@ -238,7 +256,8 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
     if (codec_id == AV_CODEC_ID_AAC) enc->profile = AV_PROFILE_AAC_LOW;
 
     AVFormatContext *raw_out = nullptr;
-    const char *format_name = codec_id == AV_CODEC_ID_AAC ? "ipod" : codec_id == AV_CODEC_ID_AC3 ? "ac3" : nullptr;
+    const char *format_name = upmix ? "matroska" :
+        (codec_id == AV_CODEC_ID_AAC ? "ipod" : codec_id == AV_CODEC_ID_AC3 ? "ac3" : nullptr);
     status = avformat_alloc_output_context2(&raw_out, nullptr, format_name, out_path.c_str());
     if (status < 0 || !raw_out) {
         error = "Cannot allocate encoder output: " + av_message(status);
@@ -278,9 +297,58 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
         return false;
     }
 
+    auto free_graph = [](AVFilterGraph *graph) { avfilter_graph_free(&graph); };
+    std::unique_ptr<AVFilterGraph, decltype(free_graph)> graph(nullptr, free_graph);
+    AVFilterContext *source = nullptr;
+    AVFilterContext *sink = nullptr;
+    if (upmix) {
+        graph.reset(avfilter_graph_alloc());
+        const auto *abuffer = avfilter_get_by_name("abuffer");
+        const auto *abuffersink = avfilter_get_by_name("abuffersink");
+        if (!graph || !abuffer || !abuffersink || !avfilter_get_by_name("surround")) {
+            error = "FFmpeg was built without the surround filter";
+            return false;
+        }
+        graph->nb_threads = 1;
+        const char *sample_fmt = av_get_sample_fmt_name(dec->sample_fmt);
+        if (!sample_fmt || dec->sample_rate <= 0) {
+            error = "Unknown stereo input format";
+            return false;
+        }
+        const std::string rate = std::to_string(dec->sample_rate);
+        const std::string args = "time_base=1/" + rate + ":sample_rate=" + rate +
+                                 ":channel_layout=stereo:sample_fmt=" + sample_fmt;
+        // surround emits the overlap with a 2048-sample delay for this fixed window.
+        // Feed an equal tail and discard the delay. Keep limiter auto gain disabled.
+        const char *chain = "apad=pad_len=2048,"
+                            "surround=chl_in=stereo:chl_out=5.1:win_size=4096:overlap=0.5:"
+                            "lfe_low=60:lfe_high=120:level_out=0.78,"
+                            "atrim=start_sample=2048,alimiter=limit=0.95:level=0:latency=1";
+        status = avfilter_graph_create_filter(&source, abuffer, "source", args.c_str(), nullptr, graph.get());
+        if (status >= 0) status = avfilter_graph_create_filter(&sink, abuffersink, "sink", nullptr, nullptr, graph.get());
+        AVFilterInOut *inputs = nullptr;
+        AVFilterInOut *outputs = nullptr;
+        if (status >= 0) status = avfilter_graph_parse2(graph.get(), chain, &inputs, &outputs);
+        if (status >= 0 && inputs && outputs) {
+            status = avfilter_link(source, 0, inputs->filter_ctx, inputs->pad_idx);
+            if (status >= 0) status = avfilter_link(outputs->filter_ctx, outputs->pad_idx, sink, 0);
+        } else if (status >= 0) {
+            status = AVERROR(EINVAL);
+        }
+        avfilter_inout_free(&inputs);
+        avfilter_inout_free(&outputs);
+        if (status >= 0) status = avfilter_graph_config(graph.get(), nullptr);
+        if (status < 0 || av_channel_layout_compare(&enc->ch_layout, &sink->inputs[0]->ch_layout) != 0) {
+            error = "Cannot initialize stereo-to-5.1 filter: " + av_message(status);
+            return false;
+        }
+    }
+    AVFilterLink *filtered_link = upmix ? sink->inputs[0] : nullptr;
     SwrContext *swr_raw = nullptr;
-    status = swr_alloc_set_opts2(&swr_raw, &enc->ch_layout, enc->sample_fmt, enc->sample_rate, &dec->ch_layout,
-                                 dec->sample_fmt, dec->sample_rate, 0, nullptr);
+    status = swr_alloc_set_opts2(&swr_raw, &enc->ch_layout, enc->sample_fmt, enc->sample_rate,
+                                 filtered_link ? &filtered_link->ch_layout : &dec->ch_layout,
+                                 filtered_link ? static_cast<AVSampleFormat>(filtered_link->format) : dec->sample_fmt,
+                                 filtered_link ? filtered_link->sample_rate : dec->sample_rate, 0, nullptr);
     std::unique_ptr<SwrContext, SwrDeleter> swr(swr_raw);
     if (status < 0 || swr_init(swr.get()) < 0) {
         error = "Cannot init resampler for encoder";
@@ -397,7 +465,53 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
         return drain_fifo(false);
     };
 
+    FramePtr filtered(upmix ? av_frame_alloc() : nullptr);
+    if (upmix && !filtered) {
+        error = "Cannot allocate surround frame";
+        return false;
+    }
+    int64_t input_samples = 0;
+    int64_t output_samples = 0;
+    auto convert = [&](AVFrame *frame) {
+        if (!upmix) return convert_decoded(frame);
+        if (frame) {
+            frame->pts = input_samples;
+            input_samples += frame->nb_samples;
+            if (frame->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC) {
+                av_channel_layout_default(&frame->ch_layout, 2);
+            }
+        }
+        int code = av_buffersrc_add_frame_flags(source, frame, AV_BUFFERSRC_FLAG_KEEP_REF);
+        if (code >= 0) {
+            while ((code = av_buffersink_get_frame(sink, filtered.get())) >= 0) {
+                output_samples += filtered->nb_samples;
+                if (!convert_decoded(filtered.get())) return false;
+                av_frame_unref(filtered.get());
+            }
+            if (code == AVERROR_EOF || (frame && code == AVERROR(EAGAIN))) {
+                return frame || convert_decoded(nullptr);
+            }
+        }
+        error = "Surround processing failed: " + av_message(code);
+        return false;
+    };
+
+    auto drain_decoder = [&] {
+        while ((status = avcodec_receive_frame(dec.get(), decoded.get())) >= 0) {
+            if (!convert(decoded.get())) return false;
+            av_frame_unref(decoded.get());
+        }
+        if (upmix && status != AVERROR(EAGAIN) && status != AVERROR_EOF) {
+            error = "Upmix audio decode failed: " + av_message(status);
+            return false;
+        }
+        return true;
+    };
     for (;;) {
+        if (cancel && cancel()) {
+            error = "cancelled";
+            return false;
+        }
         const int read_status = read_frame(input.get(), in_packet.get(), error);
         if (read_status == 0) break;
         if (read_status < 0) return false;
@@ -411,18 +525,19 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
             error = "WAV decode send failed: " + av_message(status);
             return false;
         }
-        while (avcodec_receive_frame(dec.get(), decoded.get()) >= 0) {
-            if (!convert_decoded(decoded.get())) return false;
-            av_frame_unref(decoded.get());
-        }
+        if (!drain_decoder()) return false;
         if (total_seconds > 0 && enc->sample_rate > 0) report((static_cast<double>(next_pts) / enc->sample_rate) / total_seconds);
     }
-    avcodec_send_packet(dec.get(), nullptr);
-    while (avcodec_receive_frame(dec.get(), decoded.get()) >= 0) {
-        if (!convert_decoded(decoded.get())) return false;
-        av_frame_unref(decoded.get());
+    status = avcodec_send_packet(dec.get(), nullptr);
+    if (upmix && status < 0 && status != AVERROR_EOF) {
+        error = "Upmix audio flush failed: " + av_message(status);
+        return false;
     }
-    if (!convert_decoded(nullptr)) return false;
+    if (!drain_decoder() || !convert(nullptr)) return false;
+    if (upmix && (input_samples == 0 || input_samples != output_samples || enc->ch_layout.nb_channels != 6)) {
+        error = "Upmix failed channel-count or sample-count validation";
+        return false;
+    }
     report(1);
     status = av_write_trailer(output.get());
     if (status < 0) {
@@ -448,7 +563,9 @@ struct CopyInput {
     FormatPtr ctx;
     std::vector<int> map;
     std::string language;
+    std::string title;
     bool stamp_language = false;
+    double start_seconds = 0;
 };
 
 const char *muxer_name(const std::string &path) {
@@ -467,7 +584,7 @@ const char *muxer_name(const std::string &path) {
 bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_files,
            const std::vector<AddedTrack> &sub_files, const std::string &staging, const std::string &final_output,
            bool clean_titles, bool skip_attachments, std::vector<std::string> &preservation, std::string &error,
-           const std::function<void(double)> &progress = {}) {
+           const std::function<void(double)> &progress = {}, const std::vector<int> *keep_ref_audio = nullptr) {
     std::vector<CopyInput> inputs;
     CopyInput ref;
     if (!open_input(reference, ref.ctx, error)) return false;
@@ -475,6 +592,8 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
     for (const auto &track : audio_files) {
         CopyInput item;
         item.language = track.language;
+        item.title = track.title;
+        item.start_seconds = track.start_seconds;
         item.stamp_language = true;
         if (!open_input(track.path, item.ctx, error)) return false;
         inputs.push_back(std::move(item));
@@ -482,6 +601,8 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
     for (const auto &track : sub_files) {
         CopyInput item;
         item.language = track.language;
+        item.title = track.title;
+        item.start_seconds = track.start_seconds;
         item.stamp_language = true;
         if (!open_input(track.path, item.ctx, error)) return false;
         inputs.push_back(std::move(item));
@@ -510,6 +631,10 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
                 if (!want_audio && type != AVMEDIA_TYPE_SUBTITLE) continue;
                 if (want_audio && first_stream(item.ctx.get(), AVMEDIA_TYPE_AUDIO) != static_cast<int>(i)) continue;
                 if (!want_audio && first_stream(item.ctx.get(), AVMEDIA_TYPE_SUBTITLE) != static_cast<int>(i)) continue;
+            } else if (type == AVMEDIA_TYPE_AUDIO && keep_ref_audio &&
+                       std::find(keep_ref_audio->begin(), keep_ref_audio->end(), static_cast<int>(i)) ==
+                           keep_ref_audio->end()) {
+                continue;
             } else if (skip_attachments && type == AVMEDIA_TYPE_ATTACHMENT) {
                 preservation.push_back("attachment_dropped:" + std::to_string(i));
                 continue;
@@ -522,6 +647,9 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
             if (item.stamp_language && !item.language.empty()) {
                 av_dict_set(&out_stream->metadata, "language", item.language.c_str(), 0);
                 out_stream->disposition |= AV_DISPOSITION_DEFAULT;
+            }
+            if (item.stamp_language && !item.title.empty() && !clean_titles) {
+                av_dict_set(&out_stream->metadata, "title", item.title.c_str(), 0);
             }
             item.map[i] = out_stream->index;
         }
@@ -572,6 +700,11 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
             AVStream *in_stream = item.ctx->streams[in_index];
             AVStream *out_stream = output->streams[item.map[in_index]];
             av_packet_rescale_ts(packet.get(), in_stream->time_base, out_stream->time_base);
+            if (item.start_seconds != 0) {
+                const auto offset = static_cast<int64_t>(std::llround(item.start_seconds / av_q2d(out_stream->time_base)));
+                if (packet->pts != AV_NOPTS_VALUE) packet->pts += offset;
+                if (packet->dts != AV_NOPTS_VALUE) packet->dts += offset;
+            }
             packet->stream_index = out_stream->index;
             packet->pos = -1;
             status = av_interleaved_write_frame(output.get(), packet.get());
@@ -703,6 +836,9 @@ json inspect_media(const std::string &path) {
         const AVCodecParameters *codec = stream->codecpar;
         const AVCodecDescriptor *description = avcodec_descriptor_get(codec->codec_id);
         const char *type = av_get_media_type_string(codec->codec_type);
+        char layout[128] = {};
+        if (codec->ch_layout.order != AV_CHANNEL_ORDER_UNSPEC)
+            av_channel_layout_describe(&codec->ch_layout, layout, sizeof(layout));
         json item = {{"index", stream->index},
                      {"type", type ? type : "unknown"},
                      {"codec", description ? description->name : "unknown"},
@@ -713,6 +849,7 @@ json inspect_media(const std::string &path) {
                      {"width", codec->width},
                      {"height", codec->height},
                      {"channels", codec->ch_layout.nb_channels},
+                     {"channelLayout", layout},
                      {"sampleRate", codec->sample_rate},
                      {"filename", metadata_value(stream->metadata, "filename")},
                      {"mimetype", metadata_value(stream->metadata, "mimetype")}};
@@ -804,6 +941,47 @@ MuxResult mux(const MuxRequest &request) {
         }
     }
 
+    if (!request.upmix.empty()) {
+        const std::string codec_name = lower(request.upmix_codec);
+        AVCodecID id = AV_CODEC_ID_NONE;
+        if (codec_name == "aac") id = AV_CODEC_ID_AAC;
+        if (codec_name == "ac3") id = AV_CODEC_ID_AC3;
+        if (codec_name == "eac3") id = AV_CODEC_ID_EAC3;
+        if (codec_name == "flac") id = AV_CODEC_ID_FLAC;
+        const auto *format = av_guess_format(muxer_name(request.output), request.output.c_str(), nullptr);
+        if (id == AV_CODEC_ID_NONE || !format || (is_mp4_family(request.output) && id == AV_CODEC_ID_FLAC) ||
+            avformat_query_codec(format, id, FF_COMPLIANCE_NORMAL) <= 0 || !avcodec_find_encoder(id) ||
+            (id != AV_CODEC_ID_FLAC && (request.upmix_bitrate < 192 || request.upmix_bitrate > 640))) {
+            cleanup_temps();
+            result.error_code = "invalid_upmix";
+            result.error = "Upmix codec or bitrate is unsupported by the build or output container";
+            return result;
+        }
+        for (size_t i = 0; i < request.upmix.size(); ++i) {
+            const auto &track = request.upmix[i];
+            std::string temp = request.upmix_work_dir + "/upmix-" + std::to_string(i) + ".mka";
+            temps.push_back(temp);
+            if (request.progress) request.progress("upmix_audio", static_cast<double>(i) / request.upmix.size());
+            if (!encode_wav(track.source.path, temp, id,
+                            id == AV_CODEC_ID_FLAC ? 0 : request.upmix_bitrate * 1000,
+                            result.error, [&](double fraction) {
+                                if (request.progress) request.progress("upmix_audio", (i + fraction) / request.upmix.size());
+                            }, &track, request.cancel)) {
+                cleanup_temps();
+                result.error_code = result.error == "cancelled" ? "cancelled" : "upmix_failed";
+                return result;
+            }
+            auto added = track.source;
+            added.path = std::move(temp);
+            encoded.push_back(std::move(added));
+        }
+    }
+    if (request.cancel && request.cancel()) {
+        cleanup_temps();
+        result.error_code = result.error = "cancelled";
+        return result;
+    }
+
     const std::string staging = staging_path(request.output);
     remove_file(staging);
     if (request.progress) request.progress("mux_streams", 0);
@@ -813,8 +991,11 @@ MuxResult mux(const MuxRequest &request) {
     }
     auto run_remux = [&](bool skip_attachments) {
         std::string error;
+        const std::vector<int> *keep_ref =
+            request.filter_reference_audio ? &request.keep_reference_audio : nullptr;
         const bool ok = remux(request.reference, encoded, request.subtitles, staging, request.output,
-                              request.clean_track_names, skip_attachments, result.preservation, error, remux_progress);
+                              request.clean_track_names, skip_attachments, result.preservation, error, remux_progress,
+                              keep_ref);
         if (!ok) result.error = error;
         return ok;
     };
@@ -856,6 +1037,24 @@ MuxResult mux(const MuxRequest &request) {
 
     if (request.progress) request.progress("publish", 0);
     result.inventory = inspect_media(staging);
+    if (!request.upmix.empty()) {
+        size_t verified = 0;
+        const auto &streams = result.inventory["streams"];
+        for (auto it = streams.rbegin(); it != streams.rend() && verified < request.upmix.size(); ++it) {
+            if (it->value("type", "") != "audio") continue;
+            const auto layout = it->value("channelLayout", std::string());
+            if (it->value("codec", "") != lower(request.upmix_codec) ||
+                it->value("channels", 0) != 6 || (layout != "5.1" && layout != "5.1(side)")) break;
+            ++verified;
+        }
+        if (verified != request.upmix.size()) {
+            remove_file(staging);
+            cleanup_temps();
+            result.error_code = "upmix_validation_failed";
+            result.error = "Could not verify all 5.1 tracks in the staged output";
+            return result;
+        }
+    }
     PublishRequest publish_request;
     publish_request.staging = staging;
     publish_request.destination = request.output;
@@ -903,7 +1102,8 @@ ExtractSyncedResult extract_synced(const ExtractSyncedRequest &request) {
         if (count <= 0) return true;
         const auto ref_streams = of_type(ref, type);
         const auto out_streams = of_type(out, type);
-        const int start = static_cast<int>(ref_streams.size());
+        const int start = std::strcmp(type, "audio") == 0 && request.retained_reference_audio_count >= 0
+                              ? request.retained_reference_audio_count : static_cast<int>(ref_streams.size());
         if (static_cast<int>(out_streams.size()) < start + count) {
             result.error_code = "extract_mismatch";
             result.error = std::string("Expected ") + std::to_string(count) + " synced " + type + " track(s)";
