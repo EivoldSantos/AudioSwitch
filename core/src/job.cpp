@@ -32,6 +32,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -609,6 +610,29 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     visual::SceneResult ref;
     visual::SceneResult foreign;
     const bool serial = scene_extract_serial();
+    const double duration = duration_from_probe(ref_probe);
+    audioswitch::hw::load_cache();
+    const auto caps = audioswitch::hw::current_caps();
+    std::string aux_key;
+    for (const auto &item : caps.adapters) {
+        if (!item.info.usable || item.info.key == ref_request.gpu_adapter) continue;
+        if (aux_key.empty() || item.info.role == "minimum_power") aux_key = item.info.key;
+    }
+    const bool preferred_ok = ref_request.hwaccel != "cpu" &&
+                              adapter_supports_spec(caps, ref_request.gpu_adapter, ref_spec);
+    const bool aux_ok = adapter_supports_spec(caps, aux_key, ref_spec);
+    const auto shares =
+        audioswitch::hw::plan_scene_shares(audioswitch::hw::global_prefs().memory_budget, hw_mode,
+                                           ref_request.gpu_adapter, preferred_ok, aux_key, aux_ok);
+    json share_log = json::array();
+    for (const auto &share : shares) {
+        share_log.push_back({{"role", share.role},
+                             {"adapter", share.adapter_key},
+                             {"hwaccel", share.hwaccel},
+                             {"weight", share.weight},
+                             {"reason", share.reason},
+                             {"skipped", share.skipped}});
+    }
     log_job(diag::Level::Info, "matching", "Scene extract devices", config,
             {{"refAdapter", ref_request.gpu_adapter},
              {"foreignAdapter", foreign_request.gpu_adapter},
@@ -616,93 +640,135 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
              {"refCodec", ref_spec.codec},
              {"foreignHw", foreign_request.hwaccel},
              {"foreignCodec", foreign_spec.codec},
+             {"durationSeconds", duration},
+             {"memoryBudget", audioswitch::hw::global_prefs().memory_budget},
+             {"shares", share_log},
              {"serial", serial}});
-    std::atomic<double> gpu_end{0};
-    ref_request.end_limit = serial ? nullptr : &gpu_end;
+    struct RefWorker {
+        visual::SceneRequest req;
+        visual::SceneResult result;
+        std::string role;
+        std::string reason;
+        double range_start = 0;
+        double range_end = 0;
+        bool wait_cpu = false;
+        std::atomic<double> pos{0};
+        std::thread thread;
+    };
+    auto coverage_tick = [&](const std::vector<std::unique_ptr<RefWorker>> &workers) {
+        if (duration <= 0) {
+            double best = 0;
+            for (const auto &w : workers) best = std::max(best, w->pos.load());
+            ref_frac.store(best);
+        } else {
+            double covered = 0;
+            for (const auto &w : workers) {
+                const double lo = w->range_start;
+                const double hi = w->range_end > 0 ? w->range_end : duration;
+                const double at = std::clamp(w->pos.load() * duration, lo, hi);
+                covered += std::max(0.0, at - lo);
+            }
+            ref_frac.store(std::clamp(covered / duration, 0.0, 1.0));
+        }
+        tick();
+    };
     if (serial) {
         ref = visual::extract_scene_frames(ref_request, make_prog(&ref_frac));
         if (ref.error == "cancelled") return failure("cancelled", "Cancelled");
         if (!ref.error.empty()) return failure("extract_failed", ref.error);
         foreign = visual::extract_scene_frames(foreign_request, make_prog(&foreign_frac));
     } else {
-        std::atomic<bool> gpu_done{false};
-        std::thread ref_thread([&] {
-            ref = visual::extract_scene_frames(ref_request, make_prog(&ref_frac));
-            gpu_done = true;
-        });
+        std::vector<std::unique_ptr<RefWorker>> workers;
+        workers.reserve(4);
+        const int cpu_logical = static_cast<int>(std::max(2u, std::thread::hardware_concurrency()));
+        const bool split = duration >= 90.0 && hw_mode != "cpu";
+        double cursor = 0;
+        std::vector<audioswitch::hw::SceneWorkShare> active;
+        for (const auto &share : shares) {
+            if (share.skipped || share.weight <= 0) continue;
+            active.push_back(share);
+        }
+        if (!split) {
+            active.clear();
+            audioswitch::hw::SceneWorkShare only;
+            only.role = preferred_ok ? "preferred" : "cpu";
+            only.adapter_key = preferred_ok ? ref_request.gpu_adapter : std::string();
+            only.hwaccel = preferred_ok ? "gpu" : "cpu";
+            only.weight = 1.0;
+            only.reason = duration < 90.0 ? "too_short_to_split" : "no_split";
+            active.push_back(only);
+        }
+        for (size_t i = 0; i < active.size(); ++i) {
+            auto worker = std::make_unique<RefWorker>();
+            worker->req = ref_request;
+            worker->role = active[i].role;
+            worker->reason = active[i].reason;
+            worker->range_start = cursor;
+            cursor += active[i].weight * duration;
+            worker->range_end = (i + 1 == active.size()) ? 0.0 : cursor;
+            worker->req.end_limit = nullptr;
+            worker->req.start_time = worker->range_start;
+            worker->req.end_time = worker->range_end;
+            if (active[i].hwaccel == "cpu") {
+                worker->req.hwaccel = "cpu";
+                worker->req.gpu_adapter.clear();
+                worker->req.require_gpu = false;
+                worker->req.cpu_threads = std::max(2, cpu_logical / 4);
+                worker->wait_cpu = cpu_free != nullptr;
+            } else {
+                worker->req.hwaccel = "gpu";
+                worker->req.gpu_adapter = active[i].adapter_key;
+            }
+            log_job(diag::Level::Info, "matching", "Scene slice assigned", config,
+                    {{"role", worker->role},
+                     {"adapter", worker->req.gpu_adapter},
+                     {"hwaccel", worker->req.hwaccel},
+                     {"startSeconds", worker->range_start},
+                     {"endSeconds", worker->range_end},
+                     {"weight", active[i].weight},
+                     {"reason", worker->reason},
+                     {"waitCpu", worker->wait_cpu},
+                     {"cpuThreads", worker->req.cpu_threads}});
+            workers.push_back(std::move(worker));
+        }
+        auto start_worker = [&](RefWorker *worker) {
+            worker->thread = std::thread([worker, &workers, &coverage_tick, &id] {
+                worker->result = visual::extract_scene_frames(worker->req, [worker, &workers, &coverage_tick, &id](double fraction) {
+                    double current = worker->pos.load();
+                    while (fraction > current && !worker->pos.compare_exchange_weak(current, fraction)) {
+                    }
+                    coverage_tick(workers);
+                    return !cancel_requested(id);
+                });
+            });
+        };
+        for (auto &worker : workers) {
+            if (!worker->wait_cpu) start_worker(worker.get());
+        }
         foreign = visual::extract_scene_frames(foreign_request, make_prog(&foreign_frac));
         foreign_frac.store(1.0);
         tick();
-        const double duration = duration_from_probe(ref_probe);
-        auto wait_cpu = [&] {
-            if (!cpu_free) return;
-            while (!cpu_free->load() && !gpu_done.load() && !cancel_requested(id)) {
-                if (ref_frac.load() >= 0.92) break;
+        bool need_cpu = false;
+        for (const auto &worker : workers) {
+            if (worker->wait_cpu) need_cpu = true;
+        }
+        if (need_cpu && cpu_free) {
+            while (!cpu_free->load() && !cancel_requested(id)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(40));
             }
-        };
-        wait_cpu();
-        visual::SceneResult intel_part;
-        visual::SceneResult cpu_part;
-        visual::SceneRequest intel_req;
-        visual::SceneRequest cpu_req;
-        std::thread intel_thread;
-        std::thread cpu_thread;
-        const double done = ref_frac.load();
-        if (!gpu_done.load() && !cancel_requested(id) && duration > 30.0 && done < 0.88) {
-            const double split = std::min(duration * 0.97, std::max(8.0, done * duration + 2.0));
-            if (split < duration * 0.88) {
-                gpu_end.store(split);
-                std::string igpu;
-                audioswitch::hw::load_cache();
-                const auto caps = audioswitch::hw::current_caps();
-                for (const auto &item : caps.adapters) {
-                    if (item.info.usable && item.info.role == "minimum_power" &&
-                        item.info.key != ref_request.gpu_adapter) {
-                        igpu = item.info.key;
-                        break;
-                    }
-                }
-                const bool intel_ok = adapter_supports_spec(caps, igpu, ref_spec);
-                const double remaining = duration - split;
-                const double mid = intel_ok && remaining > 20.0 ? split + remaining * 0.5 : duration;
-                log_job(diag::Level::Info, "matching", "Joining remaining reference decode", config,
-                        {{"splitSeconds", split},
-                         {"durationSeconds", duration},
-                         {"refFrac", done},
-                         {"intelAdapter", intel_ok ? igpu : std::string()},
-                         {"cpuHelp", true}});
-                if (intel_ok && remaining > 20.0) {
-                    intel_req = ref_request;
-                    intel_req.end_limit = nullptr;
-                    intel_req.start_time = std::max(0.0, split - 1.2);
-                    intel_req.end_time = mid + 0.8;
-                    intel_req.hwaccel = "gpu";
-                    intel_req.gpu_adapter = igpu;
-                    intel_req.require_gpu = false;
-                    intel_thread = std::thread(
-                        [&] { intel_part = visual::extract_scene_frames(intel_req, make_prog(&ref_frac)); });
-                }
-                cpu_req = ref_request;
-                cpu_req.end_limit = nullptr;
-                cpu_req.start_time = std::max(0.0, (intel_ok && remaining > 20.0 ? mid : split) - 1.2);
-                cpu_req.end_time = 0;
-                cpu_req.hwaccel = "cpu";
-                cpu_req.gpu_adapter.clear();
-                cpu_req.require_gpu = false;
-                cpu_thread = std::thread([&] { cpu_part = visual::extract_scene_frames(cpu_req, make_prog(&ref_frac)); });
-            }
         }
-        ref_thread.join();
-        if (intel_thread.joinable()) intel_thread.join();
-        if (cpu_thread.joinable()) cpu_thread.join();
-        if (intel_part.error == "cancelled" || cpu_part.error == "cancelled") {
-            return failure("cancelled", "Cancelled");
+        for (auto &worker : workers) {
+            if (worker->wait_cpu && !cancel_requested(id)) start_worker(worker.get());
         }
-        if (!intel_part.error.empty()) return failure("extract_failed", intel_part.error);
-        if (!cpu_part.error.empty()) return failure("extract_failed", cpu_part.error);
-        merge_scene_frames(ref, intel_part);
-        merge_scene_frames(ref, cpu_part);
+        for (auto &worker : workers) {
+            if (worker->thread.joinable()) worker->thread.join();
+        }
+        for (auto &worker : workers) {
+            if (worker->result.error == "cancelled") return failure("cancelled", "Cancelled");
+            if (!worker->result.error.empty()) return failure("extract_failed", worker->result.error);
+            if (ref.frames.empty()) ref = std::move(worker->result);
+            else merge_scene_frames(ref, worker->result);
+        }
     }
     ref_frac.store(1.0);
     foreign_frac.store(std::max(1.0, foreign_frac.load()));

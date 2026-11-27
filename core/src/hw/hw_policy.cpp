@@ -233,6 +233,62 @@ Decision decide(const StreamSpec &spec, const HwOptions &options, const CapsSnap
     return out;
 }
 
+std::vector<SceneWorkShare> plan_scene_shares(const std::string &memory_budget, const std::string &hw_mode,
+                                              const std::string &preferred_key, bool preferred_supports,
+                                              const std::string &aux_key, bool aux_supports) {
+    std::vector<SceneWorkShare> out;
+    auto skip = [&](const char *role, const std::string &key, const char *why) {
+        SceneWorkShare row;
+        row.role = role;
+        row.adapter_key = key;
+        row.hwaccel = std::string(role) == "cpu" ? "cpu" : "gpu";
+        row.reason = why;
+        row.skipped = true;
+        out.push_back(std::move(row));
+    };
+    auto take = [&](const char *role, const std::string &key, const char *accel, double weight, const char *why) {
+        SceneWorkShare row;
+        row.role = role;
+        row.adapter_key = key;
+        row.hwaccel = accel;
+        row.weight = weight;
+        row.reason = why;
+        out.push_back(std::move(row));
+    };
+    const std::string mode = hw_mode.empty() ? "auto" : hw_mode;
+    const std::string budget = memory_budget.empty() ? "light" : memory_budget;
+    if (mode == "cpu" || !preferred_supports) {
+        if (!preferred_supports && mode != "cpu") skip("preferred", preferred_key, "unsupported_profile");
+        take("cpu", {}, "cpu", 1.0, mode == "cpu" ? "user_cpu" : "preferred_unsupported");
+        if (!aux_key.empty() && !aux_supports) skip("auxiliary", aux_key, "unsupported_profile");
+        return out;
+    }
+    if (budget == "light") {
+        take("preferred", preferred_key, "gpu", 1.0, "profile_light_primary_only");
+        if (!aux_key.empty()) skip("auxiliary", aux_key, aux_supports ? "profile_light_keeps_aux_idle" : "unsupported_profile");
+        skip("cpu", {}, "profile_light_keeps_cpu_off_ref");
+        return out;
+    }
+    const bool use_aux = aux_supports && !aux_key.empty();
+    const bool use_cpu = budget == "max";
+    if (!use_aux) skip("auxiliary", aux_key, aux_key.empty() ? "no_aux_adapter" : "unsupported_profile");
+    if (!use_cpu) skip("cpu", {}, "profile_balanced_cpu_reserved_for_audio");
+    if (use_aux && use_cpu) {
+        take("preferred", preferred_key, "gpu", 0.58, "profile_max_primary");
+        take("auxiliary", aux_key, "gpu", 0.27, "profile_max_aux_codec_ok");
+        take("cpu", {}, "cpu", 0.15, "profile_max_cpu_tail");
+    } else if (use_aux) {
+        take("preferred", preferred_key, "gpu", 0.72, "profile_balanced_primary");
+        take("auxiliary", aux_key, "gpu", 0.28, "profile_balanced_aux_codec_ok");
+    } else if (use_cpu) {
+        take("preferred", preferred_key, "gpu", 0.78, "profile_max_primary_no_aux");
+        take("cpu", {}, "cpu", 0.22, "profile_max_cpu_tail");
+    } else {
+        take("preferred", preferred_key, "gpu", 1.0, "profile_primary_only");
+    }
+    return out;
+}
+
 void set_test_snapshot(const CapsSnapshot &caps) {
     std::lock_guard<std::mutex> lock(g_test_lock);
     g_test = caps;

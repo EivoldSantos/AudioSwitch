@@ -179,6 +179,7 @@ private:
         decode.backend = decision.backend;
         decode.adapter_key = decision.adapter_key;
         decode.require_gpu = request_.require_gpu;
+        decode.cpu_threads = request_.cpu_threads;
         decode.wait_session = prefs.mode == "gpu" || request_.require_gpu;
         std::string decode_error;
         if (!video_.open(stream_, decode, decode_error)) return fail(decode_error);

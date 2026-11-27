@@ -31,6 +31,7 @@ using audioswitch::hw::decode_lookahead_for;
 using audioswitch::hw::decide;
 using audioswitch::hw::default_sessions;
 using audioswitch::hw::extra_hw_frames_for;
+using audioswitch::hw::plan_scene_shares;
 using audioswitch::hw::nv12_to_yuv420;
 using audioswitch::hw::p010_to_yuv420p10;
 using audioswitch::hw::y210_to_yuv422p10;
@@ -233,12 +234,61 @@ static void test_memory_budget() {
     CHECK(default_sessions(nvidia, max_budget) == default_sessions(nvidia, light) * 2);
 }
 
+static const audioswitch::hw::SceneWorkShare *find_role(const std::vector<audioswitch::hw::SceneWorkShare> &rows,
+                                                        const char *role) {
+    for (const auto &row : rows) {
+        if (row.role == role) return &row;
+    }
+    return nullptr;
+}
+
+static void test_scene_shares() {
+    const std::string gtx = "10de:1c8d:00000000:00";
+    const std::string intel = "8086:3e9b:00000000:00";
+    auto light = plan_scene_shares("light", "gpu", gtx, true, intel, true);
+    const auto *p = find_role(light, "preferred");
+    CHECK(p && !p->skipped && p->weight == 1.0);
+    const auto *aux = find_role(light, "auxiliary");
+    CHECK(aux && aux->skipped);
+    const auto *cpu = find_role(light, "cpu");
+    CHECK(cpu && cpu->skipped);
+
+    auto balanced = plan_scene_shares("balanced", "gpu", gtx, true, intel, true);
+    p = find_role(balanced, "preferred");
+    aux = find_role(balanced, "auxiliary");
+    cpu = find_role(balanced, "cpu");
+    CHECK(p && !p->skipped && p->weight > aux->weight);
+    CHECK(aux && !aux->skipped);
+    CHECK(cpu && cpu->skipped);
+
+    auto maximum = plan_scene_shares("max", "gpu", gtx, true, intel, true);
+    p = find_role(maximum, "preferred");
+    aux = find_role(maximum, "auxiliary");
+    cpu = find_role(maximum, "cpu");
+    CHECK(p && aux && cpu);
+    CHECK(!p->skipped && !aux->skipped && !cpu->skipped);
+    CHECK(p->weight > aux->weight && aux->weight > cpu->weight);
+
+    auto no_mpeg4 = plan_scene_shares("max", "gpu", gtx, true, intel, false);
+    aux = find_role(no_mpeg4, "auxiliary");
+    cpu = find_role(no_mpeg4, "cpu");
+    p = find_role(no_mpeg4, "preferred");
+    CHECK(aux && aux->skipped);
+    CHECK(p && !p->skipped && p->weight > 0.7);
+    CHECK(cpu && !cpu->skipped);
+
+    auto cpu_only = plan_scene_shares("max", "cpu", gtx, true, intel, true);
+    p = find_role(cpu_only, "cpu");
+    CHECK(p && !p->skipped && p->weight == 1.0 && p->hwaccel == "cpu");
+}
+
 int main() {
     test_nv12();
     test_p010();
     test_y410();
     test_policy();
     test_memory_budget();
+    test_scene_shares();
     if (failures) {
         std::printf("%d verificacao(oes) falharam\n", failures);
         return 1;

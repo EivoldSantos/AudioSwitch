@@ -99,6 +99,7 @@ struct SceneRequest {
     std::string hwaccel = "auto";
     std::string gpu_adapter;
     bool require_gpu = false;
+    int cpu_threads = 0;       // 0 = automatico do FFmpeg; limitado quando a GPU tambem filtra cenas
     double start_time = 0;     // segundos; 0 = do inicio
     double end_time = 0;       // segundos; 0 = ate o EOF
     std::atomic<double> *end_limit = nullptr;  // limite ao vivo (o produtor para ao atingir)
