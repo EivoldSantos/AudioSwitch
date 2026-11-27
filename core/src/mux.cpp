@@ -43,8 +43,11 @@ extern "C" const char ff_ipod_muxer;
 extern "C" const char ff_ac3_muxer;
 extern "C" const char ff_aac_encoder;
 extern "C" const char ff_ac3_encoder;
+extern "C" const char ff_eac3_encoder;
+extern "C" const char ff_flac_encoder;
 volatile const void *audioswitch_keep_mux[] = {
-    &ff_matroska_muxer, &ff_mp4_muxer, &ff_ipod_muxer, &ff_ac3_muxer, &ff_aac_encoder, &ff_ac3_encoder};
+    &ff_matroska_muxer, &ff_mp4_muxer, &ff_ipod_muxer, &ff_ac3_muxer, &ff_aac_encoder, &ff_ac3_encoder,
+    &ff_eac3_encoder,   &ff_flac_encoder};
 
 namespace audioswitch::mux {
 namespace {
@@ -876,6 +879,15 @@ bool extract_one(const std::string &source, int index, const std::string &dest, 
 
 }  // namespace
 
+bool is_5_1_audio(const json &stream, const std::string &codec) {
+    if (stream.value("type", "") != "audio") return false;
+    if (stream.value("codec", "") != codec) return false;
+    if (stream.value("channels", 0) != 6) return false;
+    const auto layout = stream.value("channelLayout", std::string());
+    if (layout.empty() || layout == "6 channels") return true;
+    return layout == "5.1" || layout == "5.1(side)" || layout == "5.1(back)" || layout.compare(0, 3, "5.1") == 0;
+}
+
 json inspect_media(const std::string &path) {
     FormatPtr input;
     std::string error;
@@ -1091,18 +1103,23 @@ MuxResult mux(const MuxRequest &request) {
     if (!request.upmix.empty()) {
         size_t verified = 0;
         const auto &streams = result.inventory["streams"];
+        const std::string want = lower(request.upmix_codec);
+        std::string last_audio;
         for (auto it = streams.rbegin(); it != streams.rend() && verified < request.upmix.size(); ++it) {
             if (it->value("type", "") != "audio") continue;
-            const auto layout = it->value("channelLayout", std::string());
-            if (it->value("codec", "") != lower(request.upmix_codec) ||
-                it->value("channels", 0) != 6 || (layout != "5.1" && layout != "5.1(side)")) break;
+            last_audio = it->value("codec", std::string()) + " " +
+                         std::to_string(it->value("channels", 0)) + "ch " +
+                         it->value("channelLayout", std::string());
+            if (!is_5_1_audio(*it, want)) break;
             ++verified;
         }
         if (verified != request.upmix.size()) {
             remove_file(staging);
             cleanup_temps();
             result.error_code = "upmix_validation_failed";
-            result.error = "Could not verify all 5.1 tracks in the staged output";
+            result.error = "Could not verify all 5.1 tracks in the staged output (found " +
+                           std::to_string(verified) + " of " + std::to_string(request.upmix.size()) +
+                           (last_audio.empty() ? ")" : "; last audio=" + last_audio + ")");
             return result;
         }
     }

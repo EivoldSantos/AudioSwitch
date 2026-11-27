@@ -30,6 +30,7 @@ json mux_result(const mux::MuxResult &result) {
         json body = failure(result.error_code.empty() ? "mux_failed" : result.error_code.c_str(), result.error);
         body["preservation"] = result.preservation;
         body["route"] = result.route;
+        if (!result.inventory.is_null()) body["inventory"] = result.inventory;
         return body;
     }
     return {{"schemaVersion", 1},
@@ -53,6 +54,23 @@ json run_mux(const char *text) {
     input.overwrite = request.value("overwrite", false);
     input.clean_track_names = request.value("cleanTrackNames", false);
     input.verify_reentrancy = request.value("verifyReentrancy", false);
+    input.upmix_codec = request.value("upmixCodec", std::string("eac3"));
+    input.upmix_bitrate = request.value("upmixBitrate", 640);
+    input.upmix_work_dir = request.value("upmixWorkDir", std::string());
+    if (request.contains("upmix") && request["upmix"].is_array()) {
+        for (const auto &item : request["upmix"]) {
+            mux::UpmixTrack track;
+            track.source.path = item.at("path").get<std::string>();
+            track.source.language = item.value("language", std::string("und"));
+            track.source.title = item.value("title", std::string());
+            track.stream_index = item.value("streamIndex", -1);
+            input.upmix.push_back(std::move(track));
+        }
+    }
+    if (input.upmix_work_dir.empty() && !input.upmix.empty()) {
+        const auto slash = input.output.find_last_of("\\/");
+        input.upmix_work_dir = slash == std::string::npos ? std::string(".") : input.output.substr(0, slash);
+    }
     return mux_result(mux::mux(input));
 }
 
