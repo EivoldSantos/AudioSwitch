@@ -135,7 +135,8 @@ export function Diagnostics() {
 
     async function tick() {
       const peeked = await peekPreview(jobId, audio);
-      if (cancelled || generatingRef.current) return generatingRef.current;
+      if (cancelled) return true;
+      if (generatingRef.current) return false;
       if (peeked.ready && peeked.output) {
         setSrc(previewUrl(String(peeked.output)));
         const nextClips = Array.isArray((peeked as { clips?: PreviewClip[] }).clips)
@@ -242,6 +243,7 @@ export function Diagnostics() {
     setPreviewPct(1);
     setPreviewStage("extract");
     app.setBusy(copy.diagnostics.generating);
+    let keepBusy = false;
     const timer = window.setInterval(() => {
       void previewProgress(jobId, audio).then((status) => {
         if (typeof status.percent === "number") setPreviewPct(status.percent);
@@ -250,6 +252,11 @@ export function Diagnostics() {
     }, 250);
     try {
       const result = await generatePreview(jobId, audio) as PreviewOk & { clips?: PreviewClip[] };
+      if (!result.ok && result.error.code === "preview_busy") {
+        keepBusy = true;
+        generatingRef.current = false;
+        return;
+      }
       setPreviewPct(100);
       if (Array.isArray(result.clips) && result.clips.length) setClips(result.clips);
       let output = typeof result.output === "string" ? result.output : "";
@@ -287,8 +294,10 @@ export function Diagnostics() {
       window.clearInterval(timer);
       generatingRef.current = false;
       app.setBusy("");
-      setPreviewBusy(false);
-      setPreviewStage("");
+      if (!keepBusy) {
+        setPreviewBusy(false);
+        setPreviewStage("");
+      }
     }
   }
 

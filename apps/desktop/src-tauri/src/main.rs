@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const VIDEO_EXT: &[&str] = &["mkv", "mp4", "avi", "mov", "ts", "webm"];
@@ -488,16 +489,183 @@ fn list_preview_tracks(app: AppHandle, id: String) -> Result<Value, String> {
     Ok(json!({"schemaVersion": 1, "ok": true, "tracks": tracks}))
 }
 
-fn preview_is_ready(path: &Path) -> bool {
-    if !path.is_file() || !path.metadata().map(|meta| meta.len() > 1024).unwrap_or(false) {
-        return false;
+const PREVIEW_ALGO: &str = "c60-v1";
+
+struct PreviewReservation {
+    app: AppHandle,
+    key: String,
+}
+
+impl Drop for PreviewReservation {
+    fn drop(&mut self) {
+        lock_mutex(&self.app.state::<Engine>().previews).remove(&self.key);
     }
-    let sidecar = PathBuf::from(format!("{}.json", path_str(path)));
-    sidecar.is_file()
+}
+
+struct PreviewTarget {
+    output: PathBuf,
+    progress: PathBuf,
+    key: String,
+    slug: String,
+    dir: PathBuf,
 }
 
 fn path_str(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+fn preview_slug(track_id: Option<&str>, stream: i64) -> String {
+    let slug = track_id.map(str::to_string).unwrap_or_else(|| format!("s{stream}"));
+    slug.chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+        .collect()
+}
+
+fn fingerprint_hex12(payload: &str) -> String {
+    let digest = Sha256::digest(payload.as_bytes());
+    let mut out = String::with_capacity(12);
+    for byte in digest.iter().take(6) {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+fn file_fingerprint(path: &str) -> String {
+    if path.is_empty() {
+        return "0:0".into();
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            format!("{}:{modified}", meta.len())
+        }
+        Err(_) => "0:0".into(),
+    }
+}
+
+fn preview_fingerprint(status: &Value, track_id: Option<&str>, stream: i64) -> String {
+    let role = track_id.unwrap_or("").split(':').next().unwrap_or("ref");
+    let anchors = status
+        .pointer("/checkpoint/anchors")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let map_audio = role == "foreign" && !anchors.is_empty();
+    let subtitle = status.pointer("/config/subtitle").and_then(Value::as_str).unwrap_or("");
+    let speech_start = status.pointer("/checkpoint/audio/refStart").and_then(Value::as_f64).unwrap_or(0.0);
+    let speech_end = status.pointer("/checkpoint/audio/refEnd").and_then(Value::as_f64).unwrap_or(0.0);
+    let db_threshold = status.pointer("/config/dbThreshold").and_then(Value::as_f64).unwrap_or(-40.0);
+    let anchors_norm = if map_audio {
+        let pairs: Vec<(i64, i64)> = anchors
+            .iter()
+            .filter_map(|anchor| {
+                Some((
+                    (anchor.get("ref").and_then(Value::as_f64)? * 1000.0).round() as i64,
+                    (anchor.get("foreign").and_then(Value::as_f64)? * 1000.0).round() as i64,
+                ))
+            })
+            .collect();
+        serde_json::to_string(&pairs).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    fingerprint_hex12(&format!(
+        "{PREVIEW_ALGO}\0{stream}\0{}\0{}\0{speech_start:.6}\0{speech_end:.6}\0{db_threshold:.2}\0{map_audio}\0{anchors_norm}",
+        track_id.unwrap_or(""),
+        file_fingerprint(subtitle)
+    ))
+}
+
+fn resolve_preview(
+    app: &AppHandle,
+    id: &str,
+    track_id: Option<&str>,
+    stream: i64,
+) -> Result<(PreviewTarget, Value), String> {
+    let status = job_status(app.clone(), id.to_string())?;
+    let fingerprint = preview_fingerprint(&status, track_id, stream);
+    let slug = preview_slug(track_id, stream);
+    let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")).join("preview");
+    let _ = std::fs::create_dir_all(&dir);
+    let output = dir.join(format!("{id}-{slug}-{fingerprint}-c60.mp4"));
+    let progress = PathBuf::from(format!("{}.progress", path_str(&output)));
+    let key = path_str(&output);
+    Ok((
+        PreviewTarget {
+            output,
+            progress,
+            key,
+            slug,
+            dir,
+        },
+        status,
+    ))
+}
+
+fn preview_sidecar(path: &Path) -> Value {
+    let sidecar = PathBuf::from(format!("{}.json", path_str(path)));
+    std::fs::read_to_string(&sidecar)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(json!({}))
+}
+
+fn sidecar_is_valid(meta: &Value) -> bool {
+    let version = meta.get("schemaVersion").and_then(Value::as_i64).unwrap_or(0);
+    let clips = match meta.get("clips").and_then(Value::as_array) {
+        Some(value) if !value.is_empty() => value,
+        _ => return false,
+    };
+    let duration = meta.get("duration").and_then(Value::as_f64).unwrap_or(0.0);
+    if version < 1 || duration <= 0.0 {
+        return false;
+    }
+    let sum: f64 = clips
+        .iter()
+        .filter_map(|clip| clip.get("duration").and_then(Value::as_f64))
+        .sum();
+    (sum - duration).abs() < 0.05
+}
+
+fn preview_is_ready(path: &Path) -> bool {
+    if !path.is_file() || !path.metadata().map(|meta| meta.len() > 1024).unwrap_or(false) {
+        return false;
+    }
+    sidecar_is_valid(&preview_sidecar(path))
+}
+
+fn discard_invalid_preview(path: &Path) {
+    if preview_is_ready(path) {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(format!("{}.json", path_str(path)));
+    let _ = std::fs::remove_file(format!("{}.progress", path_str(path)));
+}
+
+fn prune_stale_previews(dir: &Path, id: &str, slug: &str, keep: &Path) {
+    let prefix = format!("{id}-{slug}-");
+    let keep_json = PathBuf::from(format!("{}.json", path_str(keep)));
+    let keep_progress = PathBuf::from(format!("{}.progress", path_str(keep)));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
+        if !name.starts_with(&prefix) {
+            continue;
+        }
+        if path == keep || path == keep_json || path == keep_progress {
+            continue;
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 fn read_progress_file(path: &Path) -> Option<(f64, String)> {
@@ -511,35 +679,6 @@ fn read_progress_file(path: &Path) -> Option<(f64, String)> {
     ))
 }
 
-#[allow(dead_code)]
-fn find_job_preview(dir: &Path, id: &str) -> Option<PathBuf> {
-    let prefix = format!("{id}-");
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name()?.to_string_lossy();
-        if name.starts_with(&prefix) && name.ends_with(".mp4") && !name.ends_with(".progress") && preview_is_ready(&path) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-fn find_job_progress(dir: &Path, id: &str) -> Option<(f64, String)> {
-    let prefix = format!("{id}-");
-    let entries = std::fs::read_dir(dir).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = path.file_name()?.to_string_lossy();
-        if name.starts_with(&prefix) && name.ends_with(".progress") {
-            if let Some(parsed) = read_progress_file(&path) {
-                return Some(parsed);
-            }
-        }
-    }
-    None
-}
-
 fn preview_ready_payload(path: &Path) -> Value {
     json!({"schemaVersion": 1, "ok": true, "ready": true, "output": path_str(path), "percent": 100, "stage": ""})
 }
@@ -548,28 +687,21 @@ fn preview_busy_payload(percent: f64, stage: &str) -> Value {
     json!({"schemaVersion": 1, "ok": true, "ready": false, "percent": percent, "stage": stage})
 }
 
-fn preview_output_path(app: &AppHandle, id: &str, track_id: Option<&str>, stream: i64) -> PathBuf {
-    let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")).join("preview");
-    let _ = std::fs::create_dir_all(&dir);
-    let slug = track_id.map(str::to_string).unwrap_or_else(|| format!("s{stream}"));
-    let safe: String = slug
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect();
-    dir.join(format!("{id}-{safe}-c60.mp4"))
-}
-
 #[tauri::command]
 fn peek_preview(app: AppHandle, id: String, track_id: Option<String>, audio_stream: Option<i64>) -> Result<Value, String> {
-    let output = preview_output_path(&app, &id, track_id.as_deref(), audio_stream.unwrap_or(-1));
-    let progress = PathBuf::from(format!("{}.progress", path_str(&output)));
-    let dir = output.parent().map(Path::to_path_buf).unwrap_or_else(|| output.clone());
-    if preview_is_ready(&output) {
-        let mut payload = preview_ready_payload(&output);
-        payload["clips"] = preview_sidecar(&output).get("clips").cloned().unwrap_or(json!([]));
+    let (target, status) = match resolve_preview(&app, &id, track_id.as_deref(), audio_stream.unwrap_or(-1)) {
+        Ok(value) => value,
+        Err(_) => return Ok(preview_busy_payload(0.0, "")),
+    };
+    if status["ok"] != true {
+        return Ok(preview_busy_payload(0.0, ""));
+    }
+    if preview_is_ready(&target.output) {
+        let mut payload = preview_ready_payload(&target.output);
+        payload["clips"] = preview_sidecar(&target.output).get("clips").cloned().unwrap_or(json!([]));
         return Ok(payload);
     }
-    if let Some((percent, stage)) = read_progress_file(&progress).or_else(|| find_job_progress(&dir, &id)) {
+    if let Some((percent, stage)) = read_progress_file(&target.progress) {
         return Ok(preview_busy_payload(percent, &stage));
     }
     Ok(preview_busy_payload(0.0, ""))
@@ -577,28 +709,17 @@ fn peek_preview(app: AppHandle, id: String, track_id: Option<String>, audio_stre
 
 #[tauri::command]
 fn preview_progress(app: AppHandle, id: String, track_id: Option<String>, audio_stream: Option<i64>) -> Result<Value, String> {
-    let output = preview_output_path(&app, &id, track_id.as_deref(), audio_stream.unwrap_or(-1));
-    let path = PathBuf::from(format!("{}.progress", output.to_string_lossy()));
-    if !path.is_file() {
+    let (target, status) = match resolve_preview(&app, &id, track_id.as_deref(), audio_stream.unwrap_or(-1)) {
+        Ok(value) => value,
+        Err(_) => return Ok(json!({"schemaVersion": 1, "ok": true, "percent": 0, "stage": ""})),
+    };
+    if status["ok"] != true {
         return Ok(json!({"schemaVersion": 1, "ok": true, "percent": 0, "stage": ""}));
     }
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let parsed: Value = serde_json::from_str(&text).unwrap_or(json!({}));
-    Ok(json!({
-        "schemaVersion": 1,
-        "ok": true,
-        "percent": parsed.get("percent").and_then(Value::as_f64).unwrap_or(0.0),
-        "stage": parsed.get("stage").and_then(Value::as_str).unwrap_or("")
-    }))
-}
-
-#[tauri::command]
-fn preview_sidecar(path: &Path) -> Value {
-    let sidecar = PathBuf::from(format!("{}.json", path_str(path)));
-    std::fs::read_to_string(&sidecar)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or(json!({}))
+    if let Some((percent, stage)) = read_progress_file(&target.progress) {
+        return Ok(json!({"schemaVersion": 1, "ok": true, "percent": percent, "stage": stage}));
+    }
+    Ok(json!({"schemaVersion": 1, "ok": true, "percent": 0, "stage": ""}))
 }
 
 #[tauri::command]
@@ -610,24 +731,8 @@ async fn generate_preview(
     track_id: Option<String>,
 ) -> Result<Value, String> {
     let stream = audio_stream.unwrap_or(-1);
-    let output = preview_output_path(&app, &id, track_id.as_deref(), stream);
-    let key = path_str(&output);
-    {
-        let engine = app.state::<Engine>();
-        let mut busy = lock_mutex(&engine.previews);
-        if busy.contains(&key) {
-            return Ok(json!({"schemaVersion": 1, "ok": true, "ready": false, "percent": 1, "stage": "extract"}));
-        }
-        if preview_is_ready(&output) {
-            let mut payload = json!({"schemaVersion": 1, "ok": true, "output": key, "cached": true});
-            payload["clips"] = preview_sidecar(&output).get("clips").cloned().unwrap_or(json!([]));
-            return Ok(payload);
-        }
-        busy.insert(key.clone());
-    }
-    let status = job_status(app.clone(), id.clone())?;
+    let (target, status) = resolve_preview(&app, &id, track_id.as_deref(), stream)?;
     if status["ok"] != true {
-        lock_mutex(&app.state::<Engine>().previews).remove(&key);
         return Ok(status);
     }
     let source = status
@@ -636,9 +741,26 @@ async fn generate_preview(
         .unwrap_or("")
         .to_string();
     if source.is_empty() {
-        lock_mutex(&app.state::<Engine>().previews).remove(&key);
         return Ok(envelope_err("invalid_request", "Job has no reference video"));
     }
+    {
+        let engine = app.state::<Engine>();
+        let mut busy = lock_mutex(&engine.previews);
+        if busy.contains(&target.key) {
+            return Ok(envelope_err("preview_busy", "Preview generation already in progress"));
+        }
+        if preview_is_ready(&target.output) {
+            let mut payload = json!({"schemaVersion": 1, "ok": true, "ready": true, "output": target.key, "cached": true});
+            payload["clips"] = preview_sidecar(&target.output).get("clips").cloned().unwrap_or(json!([]));
+            return Ok(payload);
+        }
+        busy.insert(target.key.clone());
+    }
+    let _reservation = PreviewReservation {
+        app: app.clone(),
+        key: target.key.clone(),
+    };
+    discard_invalid_preview(&target.output);
     let audio = audio_path.filter(|value| !value.is_empty()).unwrap_or_else(|| source.clone());
     let role = track_id.as_deref().unwrap_or("").split(':').next().unwrap_or("ref");
     let anchors = status
@@ -650,11 +772,10 @@ async fn generate_preview(
     let speech_start = status.pointer("/checkpoint/audio/refStart").and_then(Value::as_f64).unwrap_or(0.0);
     let speech_end = status.pointer("/checkpoint/audio/refEnd").and_then(Value::as_f64).unwrap_or(0.0);
     let db_threshold = status.pointer("/config/dbThreshold").and_then(Value::as_f64).unwrap_or(-40.0);
-    let progress = PathBuf::from(format!("{}.progress", path_str(&output)));
-    let _ = std::fs::write(&progress, r#"{"percent":1,"stage":"extract"}"#);
+    let _ = std::fs::write(&target.progress, r#"{"percent":1,"stage":"extract"}"#);
     let mut request = json!({
         "path": source,
-        "output": path_str(&output),
+        "output": target.key,
         "audio": audio,
         "audioStream": stream,
         "subtitle": subtitle,
@@ -669,14 +790,15 @@ async fn generate_preview(
     let result = tauri::async_runtime::spawn_blocking(move || audioswitch_core::preview(&request.to_string()))
         .await
         .map_err(|error| error.to_string());
-    lock_mutex(&app.state::<Engine>().previews).remove(&key);
     match result {
         Ok(Ok(value)) => {
-            if value["ok"] == true && preview_is_ready(&output) {
+            if value["ok"] == true && preview_is_ready(&target.output) {
+                prune_stale_previews(&target.dir, &id, &target.slug, &target.output);
                 return Ok(value);
             }
-            let _ = std::fs::remove_file(&progress);
-            let _ = std::fs::remove_file(&output);
+            let _ = std::fs::remove_file(&target.progress);
+            let _ = std::fs::remove_file(&target.output);
+            let _ = std::fs::remove_file(format!("{}.json", path_str(&target.output)));
             Ok(if value["ok"] == true {
                 envelope_err("preview_failed", "Preview sidecar is missing")
             } else {
@@ -684,8 +806,9 @@ async fn generate_preview(
             })
         }
         Ok(Err(error)) | Err(error) => {
-            let _ = std::fs::remove_file(&progress);
-            let _ = std::fs::remove_file(&output);
+            let _ = std::fs::remove_file(&target.progress);
+            let _ = std::fs::remove_file(&target.output);
+            let _ = std::fs::remove_file(format!("{}.json", path_str(&target.output)));
             Err(error)
         }
     }
