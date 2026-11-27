@@ -50,7 +50,7 @@ fn main() {
     }
     for name in [
         "bcrypt", "ole32", "psapi", "user32", "advapi32", "shell32", "d3d11", "dxgi", "dxguid", "uuid", "mfplat",
-        "mf", "mfuuid", "strmiids",
+        "mf", "mfuuid", "strmiids", "pdh",
     ] {
         println!("cargo:rustc-link-lib={name}");
     }

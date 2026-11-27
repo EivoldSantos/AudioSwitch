@@ -22,7 +22,7 @@ add_library(audioswitch_core STATIC src/common.cpp src/probe.cpp src/temporal.cp
     src/commit.cpp src/mux.cpp src/mux_api.cpp src/preview_select.cpp
     src/config.cpp src/pairing.cpp src/cache.cpp src/store.cpp src/io_utf8.cpp src/log_json.cpp src/log_api.cpp src/job.cpp src/job_api.cpp
     src/hw/hw_convert.cpp src/hw/hw_policy.cpp src/hw/hw_globals.cpp src/hw/hw_device.cpp
-    src/hw/hw_caps.cpp src/hw/video_decoder.cpp src/hw/hw_preview.cpp src/hw/hw_api.cpp src/hw/hw_keep.cpp
+    src/hw/hw_caps.cpp src/hw/hw_usage.cpp src/hw/video_decoder.cpp src/hw/hw_preview.cpp src/hw/hw_api.cpp src/hw/hw_keep.cpp
     $<TARGET_OBJECTS:audioswitch_sqlite>)
 add_dependencies(audioswitch_core audioswitch_sqlite)
 target_compile_features(audioswitch_core PRIVATE cxx_std_17)

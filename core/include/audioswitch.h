@@ -156,6 +156,7 @@ char *as_hw_info(const char *options_json);
 char *as_hw_redetect(void);
 char *as_hw_benchmark(const char *options_json);
 char *as_hw_reenable(const char *combination_json);
+char *as_hw_usage(void);
 char *as_set_session_caps(const char *json_text);
 
 #ifdef __cplusplus

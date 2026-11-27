@@ -8,6 +8,7 @@
 namespace audioswitch::hw {
 
 json hw_info_json(bool redetect);
+json hw_usage_json();
 json reenable(const json &combination);
 json benchmark(const json &options, std::string &error);
 void load_cache();

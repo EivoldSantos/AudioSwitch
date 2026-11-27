@@ -13,6 +13,7 @@ using audioswitch::failure;
 using audioswitch::guarded;
 using audioswitch::hw::global_prefs;
 using audioswitch::hw::hw_info_json;
+using audioswitch::hw::hw_usage_json;
 using audioswitch::json;
 using audioswitch::hw::HwOptions;
 using audioswitch::hw::reenable;
@@ -83,6 +84,10 @@ extern "C" char *as_hw_reenable(const char *combination_json) {
         if (combination_json && combination_json[0]) request = json::parse(combination_json);
         return reenable(request);
     });
+}
+
+extern "C" char *as_hw_usage(void) {
+    return guarded([] { return hw_usage_json(); });
 }
 
 extern "C" char *as_set_session_caps(const char *json_text) {

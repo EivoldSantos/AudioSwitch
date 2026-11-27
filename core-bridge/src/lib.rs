@@ -43,6 +43,7 @@ extern "C" {
     fn as_hw_redetect() -> *mut c_char;
     fn as_hw_benchmark(request_json: *const c_char) -> *mut c_char;
     fn as_hw_reenable(request_json: *const c_char) -> *mut c_char;
+    fn as_hw_usage() -> *mut c_char;
     fn as_set_session_caps(request_json: *const c_char) -> *mut c_char;
 }
 
@@ -270,6 +271,19 @@ pub fn hw_benchmark(request_json: &str) -> Result<serde_json::Value, String> {
 /// Remove a codec/adapter pair from quarantine (see `as_hw_reenable`).
 pub fn hw_reenable(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_hw_reenable, request_json)
+}
+
+/// Live CPU and GPU utilization (see `as_hw_usage`).
+pub fn hw_usage() -> Result<serde_json::Value, String> {
+    unsafe {
+        let result = as_hw_usage();
+        if result.is_null() {
+            return Err("Native call ran out of memory.".into());
+        }
+        let parsed = serde_json::from_slice(std::ffi::CStr::from_ptr(result).to_bytes());
+        as_string_free(result);
+        parsed.map_err(|error| error.to_string())
+    }
 }
 
 /// WebView2 playable codecs and GPU prefs for this session (see `as_set_session_caps`).
