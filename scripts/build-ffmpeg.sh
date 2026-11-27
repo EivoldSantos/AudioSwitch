@@ -19,8 +19,8 @@ cd "$root/build/ffmpeg"
     --disable-avdevice --enable-avfilter --enable-swscale --enable-zlib \
     --extra-cflags="-I$(cygpath -m "$zlib/include")" \
     --extra-ldflags="-LIBPATH:$(cygpath -m "$zlib/lib")" \
-    --disable-filters --enable-filter=buffer,buffersink,select,format,scale,null,trim,pad,abuffer,abuffersink,atrim,asetpts,atempo,adelay,anullsrc,aevalsrc,concat,aresample,aformat \
-    --disable-encoders --enable-encoder=png,pcm_s16le,srt,ssa,ass,aac,ac3 \
+    --disable-filters --enable-filter=buffer,buffersink,select,format,scale,null,trim,pad,abuffer,abuffersink,atrim,asetpts,atempo,adelay,anullsrc,aevalsrc,concat,aresample,aformat,surround,apad,alimiter \
+    --disable-encoders --enable-encoder=png,pcm_s16le,srt,ssa,ass,aac,ac3,eac3,flac \
     --disable-muxers --enable-muxer=wav,srt,ass,ssa,sup,matroska,mp4,ipod,ac3 \
     --enable-bsf=aac_adtstoasc \
     --disable-protocols --enable-protocol=file
