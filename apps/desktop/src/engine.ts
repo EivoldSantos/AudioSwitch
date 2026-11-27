@@ -120,6 +120,11 @@ export async function cancelJob(id: string): Promise<Envelope> {
   return invoke<Envelope>("cancel_job", { id });
 }
 
+export async function deleteJob(id: string, deleteOutput = false): Promise<Envelope> {
+  if (!isTauri()) return unavailable("delete_job");
+  return invoke<Envelope>("delete_job", { id, deleteOutput });
+}
+
 export async function retryJob(id: string): Promise<Envelope> {
   if (!isTauri()) return unavailable("retry_job");
   return invoke<Envelope>("retry_job", { id });

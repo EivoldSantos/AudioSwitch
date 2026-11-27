@@ -112,6 +112,7 @@ export type JobStatus =
   | "analyzing"
   | "rendering"
   | "publishing"
+  | "cancelling"
   | "paused"
   | "completed"
   | "failed"
@@ -280,6 +281,7 @@ export function formatTimecode(seconds: number): string {
 export function stageProgress(status: JobStatus, stage: string): number | null {
   if (status === "completed" || status === "skipped") return 100;
   if (status === "queued" || status === "draft") return 0;
+  if (status === "cancelling") return null;
   const map: Record<string, number> = {
     queued: 0,
     prepare: 8,
@@ -294,4 +296,4 @@ export function stageProgress(status: JobStatus, stage: string): number | null {
 }
 
 export const HISTORY_STATUSES: JobStatus[] = ["completed", "failed", "cancelled", "skipped", "interrupted"];
-export const ACTIVE_STATUSES: JobStatus[] = ["queued", "analyzing", "rendering", "publishing", "paused"];
+export const ACTIVE_STATUSES: JobStatus[] = ["queued", "analyzing", "rendering", "publishing", "cancelling", "paused"];

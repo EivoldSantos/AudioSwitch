@@ -1,7 +1,71 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { t } from "./i18n";
 import type { Copy } from "./i18n";
 import type { Locale, ProbeOk, Stream } from "./types";
+
+export function Kebab({
+  id,
+  openId,
+  setOpenId,
+  label,
+  children,
+}: {
+  id: string;
+  openId: string | null;
+  setOpenId: (id: string | null) => void;
+  label: string;
+  children: ReactNode;
+}) {
+  const open = openId === id;
+  return <div className="kebab" data-kebab={id}>
+    <button
+      type="button"
+      className="kebab-btn"
+      aria-label={label}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={(event) => {
+        event.stopPropagation();
+        setOpenId(open ? null : id);
+      }}
+    >⋯</button>
+    {open && <div className="kebab-menu" role="menu">{children}</div>}
+  </div>;
+}
+
+export function ConfirmJobDelete({
+  name,
+  output,
+  running,
+  copy,
+  onCancel,
+  onConfirm,
+}: {
+  name: string;
+  output?: string;
+  running?: boolean;
+  copy: Copy;
+  onCancel: () => void;
+  onConfirm: (deleteOutput: boolean) => void;
+}) {
+  const [deleteOutput, setDeleteOutput] = useState(Boolean(output));
+  return <div className="modal" role="dialog" aria-modal="true" aria-labelledby="delete-job-title" onClick={onCancel}>
+    <section className="panel" onClick={(event) => event.stopPropagation()}>
+      <h2 id="delete-job-title">{copy.queue.deleteJobTitle}</h2>
+      <p>{copy.queue.deleteJobBody}</p>
+      <p><strong>{name}</strong></p>
+      {running && <p className="muted">{copy.queue.deleteRunning}</p>}
+      {output ? <label className="check">
+        <input type="checkbox" checked={deleteOutput} onChange={(event) => setDeleteOutput(event.target.checked)} />
+        <span>{copy.queue.deleteOutput}<small className="path">{output}</small></span>
+      </label> : null}
+      <div className="actions">
+        <button type="button" onClick={onCancel}>{copy.common.cancel}</button>
+        <button type="button" className="danger" onClick={() => onConfirm(Boolean(output) && deleteOutput)}>{copy.queue.deleteJob}</button>
+      </div>
+    </section>
+  </div>;
+}
 
 export function Notice({ kind, text, locale }: { kind: "error" | "warning" | "info" | "unavailable"; text: string; locale?: "pt" | "en" }) {
   const copy = t(locale ?? "pt");

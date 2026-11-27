@@ -59,7 +59,7 @@ const Ctx = createContext<AppState | null>(null);
 
 function asStatus(value: unknown): JobStatus {
   const allowed: JobStatus[] = [
-    "draft", "queued", "analyzing", "rendering", "publishing", "paused",
+    "draft", "queued", "analyzing", "rendering", "publishing", "cancelling", "paused",
     "completed", "failed", "cancelled", "skipped", "interrupted",
   ];
   return allowed.includes(value as JobStatus) ? value as JobStatus : "queued";

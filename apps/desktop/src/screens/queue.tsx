@@ -1,49 +1,22 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { cancelJob, pauseJob, resumeJob, retryJob } from "../engine";
+import { useEffect, useState } from "react";
+import { cancelJob, deleteJob, pauseJob, resumeJob, retryJob } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
-import { fileName, stageProgress, type JobStatus } from "../types";
-
-function Kebab({
-  id,
-  openId,
-  setOpenId,
-  label,
-  children,
-}: {
-  id: string;
-  openId: string | null;
-  setOpenId: (id: string | null) => void;
-  label: string;
-  children: ReactNode;
-}) {
-  const open = openId === id;
-  return <div className="kebab" data-kebab={id}>
-    <button
-      type="button"
-      className="kebab-btn"
-      aria-label={label}
-      aria-haspopup="menu"
-      aria-expanded={open}
-      onClick={(event) => {
-        event.stopPropagation();
-        setOpenId(open ? null : id);
-      }}
-    >⋯</button>
-    {open && <div className="kebab-menu" role="menu">{children}</div>}
-  </div>;
-}
+import { fileName, HISTORY_STATUSES, stageProgress, type JobStatus, type QueueItem } from "../types";
+import { ConfirmJobDelete, Kebab } from "../widgets";
 
 export function Queue() {
   const app = useApp();
   const copy = t(app.locale ?? "pt");
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [pending, setPending] = useState<QueueItem | null>(null);
   const statusLabel: Record<JobStatus, string> = {
     draft: copy.queue.draft,
     queued: copy.queue.queued,
     analyzing: copy.queue.analyzing,
     rendering: copy.queue.rendering,
     publishing: copy.queue.publishing,
+    cancelling: copy.queue.cancelling,
     paused: copy.queue.paused,
     completed: copy.queue.completed,
     failed: copy.queue.failed,
@@ -69,9 +42,35 @@ export function Queue() {
     app.setScreen("diagnostics");
   }
 
+  function askDelete(item: QueueItem) {
+    setMenuId(null);
+    setPending(item);
+  }
+
+  async function confirmDelete(deleteOutput: boolean) {
+    const item = pending;
+    setPending(null);
+    if (!item) return;
+    if (!item.native) {
+      app.removeQueue(item.id);
+      return;
+    }
+    const result = await deleteJob(item.id, deleteOutput);
+    if (!result.ok) {
+      app.say({ kind: "error", text: `${copy.queue.deleteJob}: ${result.error.message}` });
+    } else {
+      if (app.activeJobId === item.id) app.setActiveJobId("");
+      app.say({ kind: "info", text: copy.queue.deleted });
+    }
+    await app.refreshJobs();
+  }
+
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setMenuId(null);
+      if (event.key === "Escape") {
+        setMenuId(null);
+        setPending(null);
+      }
       if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
       const id = (document.activeElement as HTMLElement | null)?.dataset.queueId;
       if (!id) return;
@@ -91,8 +90,10 @@ export function Queue() {
     };
   }, [app]);
 
-  const native = app.queue.filter((item) => item.native);
+  const native = app.queue.filter((item) => item.native && !HISTORY_STATUSES.includes(item.status));
   const drafts = app.queue.filter((item) => !item.native);
+  const pendingOutput = pending?.output || pending?.config.output || "";
+  const pendingRunning = pending ? ["queued", "analyzing", "rendering", "publishing"].includes(pending.status) : false;
 
   return <div>
     <p className="muted">{copy.queue.hint}</p>
@@ -125,8 +126,9 @@ export function Queue() {
                   <button type="button" role="menuitem" onClick={() => openItem(item.id)}>{copy.queue.openJob}</button>
                   <button type="button" role="menuitem" disabled={!["queued", "analyzing", "rendering", "publishing"].includes(item.status)} onClick={() => void run(() => pauseJob(item.id), copy.queue.pause)}>{copy.queue.pause}</button>
                   <button type="button" role="menuitem" disabled={!["paused", "interrupted", "failed", "cancelled"].includes(item.status)} onClick={() => void run(() => resumeJob(item.id), copy.queue.resume)}>{copy.queue.resume}</button>
-                  <button type="button" role="menuitem" disabled={["completed", "cancelled", "skipped"].includes(item.status)} onClick={() => void run(() => cancelJob(item.id), copy.queue.cancel)}>{copy.queue.cancel}</button>
+                  <button type="button" role="menuitem" disabled={["completed", "cancelled", "skipped", "cancelling"].includes(item.status)} onClick={() => void run(() => cancelJob(item.id), copy.queue.cancel)}>{item.status === "cancelling" ? copy.queue.cancelling : copy.queue.cancel}</button>
                   <button type="button" role="menuitem" disabled={!["failed", "interrupted", "cancelled"].includes(item.status)} onClick={() => void run(() => retryJob(item.id), copy.queue.retry)}>{copy.queue.retry}</button>
+                  <button type="button" role="menuitem" onClick={() => askDelete(item)}>{copy.queue.deleteJob}</button>
                 </Kebab>
               </td>
             </tr>;
@@ -157,12 +159,20 @@ export function Queue() {
                 <button type="button" role="menuitem" onClick={() => openItem(item.id)}>{copy.queue.openJob}</button>
                 <button type="button" role="menuitem" disabled={index === 0} onClick={() => { setMenuId(null); app.moveQueue(item.id, -1); }}>{copy.queue.up}</button>
                 <button type="button" role="menuitem" disabled={index === drafts.length - 1} onClick={() => { setMenuId(null); app.moveQueue(item.id, 1); }}>{copy.queue.down}</button>
-                <button type="button" role="menuitem" onClick={() => { setMenuId(null); app.removeQueue(item.id); }}>{copy.common.remove}</button>
+                <button type="button" role="menuitem" onClick={() => askDelete(item)}>{copy.queue.deleteJob}</button>
               </Kebab>
             </td>
           </tr>)}
         </tbody>
       </table>
     </>}
+    {pending && <ConfirmJobDelete
+      name={pending.name || fileName(pending.config.ref || pending.config.output)}
+      output={pending.native ? pendingOutput : undefined}
+      running={pendingRunning}
+      copy={copy}
+      onCancel={() => setPending(null)}
+      onConfirm={(deleteOutput) => void confirmDelete(deleteOutput)}
+    />}
   </div>;
 }

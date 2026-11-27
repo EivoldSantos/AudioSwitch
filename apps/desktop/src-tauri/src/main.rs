@@ -219,6 +219,90 @@ fn cancel_job(app: AppHandle, id: String) -> Result<Value, String> {
     Ok(result)
 }
 
+fn same_path(left: &str, right: &str) -> bool {
+    !left.is_empty() && (left == right || left.eq_ignore_ascii_case(right) || Path::new(left) == Path::new(right))
+}
+
+fn is_protected_path(path: &str, config: &Value) -> bool {
+    ["ref", "foreign", "subtitle", "refDir", "foreignDir"]
+        .iter()
+        .any(|key| config.get(*key).and_then(Value::as_str).is_some_and(|value| same_path(path, value)))
+}
+
+fn remove_generated_file(path: &str, removed: &mut Vec<String>) {
+    if path.is_empty() {
+        return;
+    }
+    let file = Path::new(path);
+    if file.is_file() && std::fs::remove_file(file).is_ok() {
+        removed.push(path.to_string());
+    }
+    let progress = PathBuf::from(format!("{path}.progress"));
+    if progress.is_file() {
+        let _ = std::fs::remove_file(&progress);
+    }
+    for extra in [".as-preview.wav", ".as-preview.m4a"] {
+        let sidecar = PathBuf::from(format!("{path}{extra}"));
+        if sidecar.is_file() {
+            let _ = std::fs::remove_file(&sidecar);
+        }
+    }
+}
+
+fn remove_preview_files(app: &AppHandle, id: &str, removed: &mut Vec<String>) {
+    let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from(".")).join("preview");
+    let prefix = format!("{id}-");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.starts_with(&prefix) && std::fs::remove_file(&path).is_ok() {
+            removed.push(path_str(&path));
+        }
+    }
+}
+
+#[tauri::command]
+fn delete_job(app: AppHandle, id: String, delete_output: Option<bool>) -> Result<Value, String> {
+    let result = audioswitch_core::job_delete(&with_db(&app, json!({"id": id})).to_string())?;
+    if result["ok"] != true {
+        return Ok(result);
+    }
+    app.state::<Engine>().running.lock().unwrap().remove(&id);
+    let mut removed = Vec::new();
+    remove_preview_files(&app, &id, &mut removed);
+    if delete_output.unwrap_or(false) {
+        let config = result.get("config").cloned().unwrap_or_else(|| json!({}));
+        let mut candidates = Vec::new();
+        if let Some(output) = result.get("output").and_then(Value::as_str) {
+            candidates.push(output.to_string());
+        }
+        for key in ["output", "outputAudio", "outputCsv"] {
+            if let Some(path) = config.get(key).and_then(Value::as_str) {
+                candidates.push(path.to_string());
+            }
+        }
+        candidates.sort();
+        candidates.dedup();
+        for path in candidates {
+            if is_protected_path(&path, &config) {
+                continue;
+            }
+            let file = Path::new(&path);
+            if file.is_dir() {
+                continue;
+            }
+            remove_generated_file(&path, &mut removed);
+        }
+    }
+    let mut payload = result;
+    payload["removed"] = json!(removed);
+    emit_job(&app, &payload);
+    Ok(payload)
+}
+
 #[tauri::command]
 async fn retry_job(app: AppHandle, id: String) -> Result<Value, String> {
     resume_job(app, id).await
@@ -513,6 +597,7 @@ fn main() {
             resume_job,
             pause_job,
             cancel_job,
+            delete_job,
             retry_job,
             approve_review,
             recalculate_review,

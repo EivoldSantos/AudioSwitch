@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { approveReview, generatePreview, jobStatus, listPreviewTracks, peekPreview, previewProgress, previewUrl, recalculateReview } from "../engine";
+import { approveReview, cancelJob, generatePreview, jobStatus, listPreviewTracks, peekPreview, previewProgress, previewUrl, recalculateReview } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
 import { fileName, formatTimecode, stageProgress, type Anchor, type Envelope, type JobStatus, type Segment } from "../types";
+import { Field } from "../widgets";
 
 type PreviewOk = Envelope & { output?: string; duration?: number; audioLanguage?: string; audioCodec?: string };
 type StatusOk = Envelope & { checkpoint?: { anchors?: Anchor[]; segments?: Segment[] }; status?: string };
@@ -41,7 +42,6 @@ export function Diagnostics() {
   const [jobStatusLabel, setJobStatusLabel] = useState("");
   const [tracks, setTracks] = useState<PreviewTrack[]>([]);
   const [trackId, setTrackId] = useState("");
-  const [volume, setVolume] = useState(1);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewPct, setPreviewPct] = useState(0);
   const [previewStage, setPreviewStage] = useState("");
@@ -56,6 +56,7 @@ export function Diagnostics() {
     analyzing: copy.queue.analyzing,
     rendering: copy.queue.rendering,
     publishing: copy.queue.publishing,
+    cancelling: copy.queue.cancelling,
     paused: copy.queue.paused,
     completed: copy.queue.completed,
     failed: copy.queue.failed,
@@ -65,7 +66,9 @@ export function Diagnostics() {
   };
   const liveStatus = (job?.status && queueStatus[job.status]) || (jobStatusLabel && queueStatus[jobStatusLabel as JobStatus]) || jobStatusLabel;
   const jobPct = job ? stageProgress(job.status, job.stage) : null;
-  const jobActive = !!job && ["queued", "analyzing", "rendering", "publishing", "paused"].includes(job.status);
+  const jobActive = !!job && ["queued", "analyzing", "rendering", "publishing", "cancelling", "paused"].includes(job.status);
+  const jobRunning = !!job && ["queued", "analyzing", "rendering", "publishing"].includes(job.status);
+  const jobCancelling = job?.status === "cancelling";
 
   function log(kind: "info" | "warning" | "error", text: string) {
     setLogs((list) => [{ kind, text }, ...list].slice(0, 80));
@@ -165,6 +168,7 @@ export function Diagnostics() {
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const video = videoRef.current;
       if (event.code === "Space") {
+        if (event.target === video) return;
         event.preventDefault();
         if (!video) return;
         if (video.paused) void video.play();
@@ -255,7 +259,6 @@ export function Diagnostics() {
       requestAnimationFrame(() => {
         const video = videoRef.current;
         if (!video) return;
-        video.volume = volume;
         video.muted = false;
         const onReady = () => {
           video.currentTime = Math.min(resumeAt, video.duration || resumeAt);
@@ -289,6 +292,13 @@ export function Diagnostics() {
     log("info", copy.diagnostics.recalculate);
   }
 
+  async function onCancelJob() {
+    if (!jobId) return;
+    const result = await cancelJob(jobId);
+    if (!(await report(copy.diagnostics.cancelJob, result))) return;
+    log("info", copy.queue.cancelling);
+  }
+
   async function onApprove() {
     if (!jobId) return;
     if (anchors.length) {
@@ -311,9 +321,18 @@ export function Diagnostics() {
       <h2>{copy.diagnostics.jobProgress}</h2>
       <p className="muted">{liveStatus}{job?.stage ? ` · ${job.stage}` : ""}{typeof jobPct === "number" ? ` · ${jobPct}%` : ""}</p>
       {jobPct === null ? <progress aria-label={copy.diagnostics.jobProgress} /> : <progress value={jobPct} max={100} aria-label={copy.diagnostics.jobProgress} />}
+      {(jobRunning || jobCancelling) && <div className="actions">
+        <button type="button" className="danger" disabled={!jobId || jobCancelling} onClick={() => void onCancelJob()}>
+          {jobCancelling ? copy.queue.cancelling : copy.diagnostics.cancelJob}
+        </button>
+      </div>}
     </section>}
     <div className="actions">
-      <button type="button" className="primary" disabled={!jobId} onClick={() => void onApprove()}>{copy.diagnostics.approve}</button>
+      <button type="button" onClick={() => app.setScreen("queue")}>{copy.diagnostics.back}</button>
+      <button type="button" className="danger" disabled={!jobId || jobCancelling || !(jobRunning || job?.status === "paused")} onClick={() => void onCancelJob()}>
+        {jobCancelling ? copy.queue.cancelling : copy.diagnostics.cancelJob}
+      </button>
+      <button type="button" className="primary" disabled={!jobId || jobRunning || jobCancelling} onClick={() => void onApprove()}>{copy.diagnostics.approve}</button>
       <button type="button" disabled={!jobId} onClick={() => void onRecalculate()}>{copy.diagnostics.recalculate}</button>
       <button type="button" disabled={!jobId || previewBusy} onClick={() => void onGenerate()}>{previewBusy ? copy.diagnostics.generating : copy.diagnostics.generate}</button>
       <button type="button" onClick={() => {
@@ -340,7 +359,7 @@ export function Diagnostics() {
 
     <section className="panel player">
       <h2>{copy.diagnostics.player}</h2>
-      <div className={`stage${previewBusy ? " busy" : ""}`} role="region" aria-label={copy.diagnostics.player} aria-busy={previewBusy}>
+      <div className={`stage${previewBusy ? " busy" : src ? " ready" : ""}`} role="region" aria-label={copy.diagnostics.player} aria-busy={previewBusy}>
         {previewBusy ? <>
           <p>{stageLabel(previewStage)}</p>
           <progress value={previewPct} max={100} aria-label={copy.diagnostics.generating} />
@@ -348,47 +367,25 @@ export function Diagnostics() {
         </> : src ? <video
           ref={videoRef}
           src={src}
-          controls={false}
-          muted={false}
+          controls
+          playsInline
+          preload="metadata"
+          controlsList="nodownload noremoteplayback"
           onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
           onLoadedMetadata={(event) => {
             setDuration(event.currentTarget.duration || duration);
-            event.currentTarget.volume = volume;
             event.currentTarget.muted = false;
           }}
         /> : <p>{copy.diagnostics.noPreview}</p>}
       </div>
-      <div className="row">
-        <button type="button" onClick={() => {
-          const video = videoRef.current;
-          if (!video) return;
-          video.muted = false;
-          video.volume = volume;
-          void video.play();
-        }}>{copy.diagnostics.play}</button>
-        <button type="button" onClick={() => videoRef.current?.pause()}>{copy.diagnostics.pause}</button>
-        {tracks.length > 0 && <label>{copy.diagnostics.audioTrack}
-          <select value={trackId} disabled={previewBusy} onChange={(e) => {
-            setTrackId(e.target.value);
-            void onGenerate(e.target.value);
-          }}>
-            {tracks.map((track) => <option key={track.id} value={track.id}>{trackLabel(track)}</option>)}
-          </select>
-        </label>}
-        <label>{copy.diagnostics.volume}
-          <input type="range" min={0} max={1} step={0.05} value={volume} onChange={(e) => {
-            const next = Number(e.target.value);
-            setVolume(next);
-            if (videoRef.current) {
-              videoRef.current.muted = false;
-              videoRef.current.volume = next;
-            }
-          }} />
-        </label>
-        <label className="grow">{copy.diagnostics.seek} {formatTimecode(playhead)}
-          <input type="range" min={0} max={Math.max(maxTime, 0.001)} step={0.01} value={playhead} onChange={(e) => seekTo(Number(e.target.value))} aria-valuetext={formatTimecode(playhead)} />
-        </label>
-      </div>
+      {tracks.length > 0 && <Field label={copy.diagnostics.audioTrack}>
+        <select value={trackId} disabled={previewBusy} onChange={(e) => {
+          setTrackId(e.target.value);
+          void onGenerate(e.target.value);
+        }}>
+          {tracks.map((track) => <option key={track.id} value={track.id}>{trackLabel(track)}</option>)}
+        </select>
+      </Field>}
     </section>
 
     <section className="panel">
