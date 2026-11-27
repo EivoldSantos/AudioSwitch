@@ -127,6 +127,12 @@ char *as_job_enqueue(const char *request_json);
 /* Remove a job from the SQLite queue. Request: {id, path?}. Running work is cancelled and not rewritten. */
 char *as_job_delete(const char *request_json);
 
+/* Atomically claim a queued job for a worker. Request: {id, path?}. */
+char *as_job_claim(const char *request_json);
+
+/* Job status transition table used by the core and the UI. Request may be empty JSON. */
+char *as_job_transitions(const char *request_json);
+
 #ifdef __cplusplus
 }
 #endif

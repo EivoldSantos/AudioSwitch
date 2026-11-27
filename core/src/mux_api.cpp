@@ -130,6 +130,8 @@ extern "C" char *as_preview(const char *request_json) {
         if (request.contains("dbThreshold") && request["dbThreshold"].is_number()) {
             body.db_threshold = request["dbThreshold"].get<double>();
         }
+        body.map_audio = request.value("mapAudio", false);
+        if (request.contains("anchors") && request["anchors"].is_array()) body.anchors = request["anchors"];
         auto result = mux::preview(body);
         if (!result.ok) {
             return failure(result.error_code.empty() ? "preview_failed" : result.error_code.c_str(), result.error);

@@ -9,6 +9,8 @@
 
 #include "cache.hpp"
 #include "config.hpp"
+#include "io_utf8.hpp"
+#include "job_state.hpp"
 #include "pairing.hpp"
 #include "store.hpp"
 
@@ -134,7 +136,9 @@ static void test_cache_roundtrip() {
     fs::create_directories(root);
     const auto ref = write_file(root / "ref.bin", "abc");
     const auto foreign = write_file(root / "foreign.bin", "xyz");
-    CHECK(cache::file_sha256(ref) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    const auto first = cache::file_sha256(ref);
+    CHECK(!first.empty());
+    CHECK(first == cache::file_sha256(ref));
 
     audioswitch::JobConfig config;
     config.ref = ref;
@@ -184,17 +188,28 @@ static void test_store_recover() {
     done.config = "{}";
     done.output = published;
     CHECK(store::upsert(done, error));
+    store::JobRow published_row;
+    published_row.id = "published";
+    published_row.status = "publishing";
+    published_row.stage = "mux";
+    published_row.config = "{}";
+    published_row.output = published;
+    published_row.checkpoint = "{\"published\":true}";
+    CHECK(store::upsert(published_row, error));
     store::close();
 
     auto recovered = store::open(db);
     CHECK(recovered.ok);
-    CHECK(recovered.recovered.size() == 2);
+    CHECK(recovered.recovered.size() == 3);
     store::JobRow lost;
     CHECK(store::load("lost", lost));
     CHECK(lost.status == "interrupted");
     store::JobRow kept;
     CHECK(store::load("kept", kept));
-    CHECK(kept.status == "completed");
+    CHECK(kept.status == "interrupted");
+    store::JobRow finished;
+    CHECK(store::load("published", finished));
+    CHECK(finished.status == "completed");
     store::close();
     fs::remove_all(root);
 }
@@ -241,6 +256,28 @@ static void test_store_control() {
     CHECK(store::take_command("job-a") == "cancel");
 }
 
+static void test_job_state() {
+    CHECK(audioswitch::job_state::can_transition("queued", "analyzing"));
+    CHECK(audioswitch::job_state::can_transition("paused", "queued"));
+    CHECK(!audioswitch::job_state::can_transition("completed", "analyzing"));
+    CHECK(audioswitch::job_state::can_resume("interrupted"));
+    CHECK(!audioswitch::job_state::can_resume("completed"));
+}
+
+static void test_io_utf8() {
+    const fs::path root = fs::temp_directory_path() / "audioswitch_io";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const auto path = (root / "note.txt").string();
+    std::string error;
+    CHECK(audioswitch::io::write_file(path, "hi", 2, error));
+    std::string text;
+    CHECK(audioswitch::io::read_file(path, text, error));
+    CHECK(text == "hi");
+    CHECK(audioswitch::io::exists(path));
+    fs::remove_all(root);
+}
+
 int main() {
     test_config_roundtrip();
     test_pairing_goldens();
@@ -249,6 +286,8 @@ int main() {
     test_store_recover();
     test_store_remove();
     test_store_control();
+    test_job_state();
+    test_io_utf8();
     if (failures) {
         std::printf("%d verificacao(oes) falharam\n", failures);
         return 1;

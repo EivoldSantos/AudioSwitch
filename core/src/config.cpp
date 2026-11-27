@@ -102,6 +102,7 @@ JobConfig job_config_from_json(const json &value) {
     config.db_path = str(value, "dbPath");
     config.work_dir = str(value, "workDir");
     config.job_id = str(value, "jobId");
+    config.display_id = str(value, "displayId");
     config.pause_after = str(value, "pauseAfter");
     return config;
 }
@@ -159,6 +160,7 @@ json job_config_to_json(const JobConfig &config) {
             {"dbPath", config.db_path},
             {"workDir", config.work_dir},
             {"jobId", config.job_id},
+            {"displayId", config.display_id},
             {"pauseAfter", config.pause_after}};
 }
 

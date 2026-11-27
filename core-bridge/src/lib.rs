@@ -31,6 +31,8 @@ extern "C" {
     fn as_job_save(request_json: *const c_char) -> *mut c_char;
     fn as_job_enqueue(request_json: *const c_char) -> *mut c_char;
     fn as_job_delete(request_json: *const c_char) -> *mut c_char;
+    fn as_job_claim(request_json: *const c_char) -> *mut c_char;
+    fn as_job_transitions(request_json: *const c_char) -> *mut c_char;
 }
 
 /// Calls a native function that takes UTF-8 text and returns a v1 JSON envelope.
@@ -189,6 +191,16 @@ pub fn job_enqueue(request_json: &str) -> Result<serde_json::Value, String> {
 /// Remove a job from the SQLite queue (see `as_job_delete`).
 pub fn job_delete(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_job_delete, request_json)
+}
+
+/// Atomically claim a queued job for a worker (see `as_job_claim`).
+pub fn job_claim(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_claim, request_json)
+}
+
+/// Job status transition table (see `as_job_transitions`).
+pub fn job_transitions(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_job_transitions, request_json)
 }
 
 /// Failure in the same v1 envelope that the native core returns.

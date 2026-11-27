@@ -46,6 +46,7 @@ using audioswitch::visual::ffutil::CodecPtr;
 using audioswitch::visual::ffutil::FormatPtr;
 using audioswitch::visual::ffutil::FramePtr;
 using audioswitch::visual::ffutil::PacketPtr;
+using audioswitch::visual::ffutil::read_frame;
 
 std::mutex g_mux_lock;
 
@@ -390,7 +391,10 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
         return drain_fifo(false);
     };
 
-    while (av_read_frame(input.get(), in_packet.get()) >= 0) {
+    for (;;) {
+        const int read_status = read_frame(input.get(), in_packet.get(), error);
+        if (read_status == 0) break;
+        if (read_status < 0) return false;
         if (in_packet->stream_index != in_index) {
             av_packet_unref(in_packet.get());
             continue;
@@ -535,7 +539,10 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
         return false;
     }
     for (auto &item : inputs) {
-        while (av_read_frame(item.ctx.get(), packet.get()) >= 0) {
+        for (;;) {
+            const int read_status = read_frame(item.ctx.get(), packet.get(), error);
+            if (read_status == 0) break;
+            if (read_status < 0) return false;
             const int in_index = packet->stream_index;
             if (in_index < 0 || in_index >= static_cast<int>(item.map.size()) || item.map[in_index] < 0) {
                 av_packet_unref(packet.get());
@@ -630,7 +637,10 @@ bool extract_one(const std::string &source, int index, const std::string &dest, 
         error = "Cannot allocate packet";
         return false;
     }
-    while (av_read_frame(input.get(), packet.get()) >= 0) {
+    for (;;) {
+        const int read_status = read_frame(input.get(), packet.get(), error);
+        if (read_status == 0) break;
+        if (read_status < 0) return false;
         if (packet->stream_index != index) {
             av_packet_unref(packet.get());
             continue;
@@ -953,7 +963,10 @@ double keyframe_time(AVFormatContext *ctx, int index, double t0) {
     }
     PacketPtr packet(av_packet_alloc());
     if (!packet) return t0;
-    while (av_read_frame(ctx, packet.get()) >= 0) {
+    for (;;) {
+        std::string ignored;
+        const int read_status = read_frame(ctx, packet.get(), ignored);
+        if (read_status <= 0) break;
         if (packet->stream_index != index) {
             av_packet_unref(packet.get());
             continue;
@@ -986,7 +999,10 @@ bool copy_video_clip(AVFormatContext *from, int in_index, AVFormatContext *out_c
     }
     const double end = origin + duration;
     bool started = false;
-    while (av_read_frame(from, packet.get()) >= 0) {
+    for (;;) {
+        const int read_status = read_frame(from, packet.get(), error);
+        if (read_status == 0) break;
+        if (read_status < 0) return false;
         if (packet->stream_index != in_index) {
             av_packet_unref(packet.get());
             continue;
@@ -1113,6 +1129,28 @@ PreviewResult preview(const PreviewRequest &request) {
         selected.clips.push_back(whole);
     }
 
+    auto map_time = [&](double time) {
+        if (!request.map_audio || !request.anchors.is_array() || request.anchors.size() < 2) return time;
+        struct Point { double ref = 0; double foreign = 0; };
+        std::vector<Point> points;
+        for (const auto &item : request.anchors) {
+            if (!item.is_object()) continue;
+            points.push_back({item.value("ref", 0.0), item.value("foreign", 0.0)});
+        }
+        if (points.size() < 2) return time;
+        std::sort(points.begin(), points.end(), [](const Point &a, const Point &b) { return a.ref < b.ref; });
+        if (time <= points.front().ref) return points.front().foreign - (points.front().ref - time);
+        for (size_t i = 1; i < points.size(); ++i) {
+            if (time <= points[i].ref) {
+                const double span = std::max(1e-6, points[i].ref - points[i - 1].ref);
+                const double t = (time - points[i - 1].ref) / span;
+                return points[i - 1].foreign + t * (points[i].foreign - points[i - 1].foreign);
+            }
+        }
+        const auto &last = points.back();
+        return last.foreign + (time - last.ref);
+    };
+
     std::vector<double> origins;
     origins.reserve(selected.clips.size());
     for (const auto &clip : selected.clips) {
@@ -1121,12 +1159,17 @@ PreviewResult preview(const PreviewRequest &request) {
 
     const std::string wav = request.output + ".as-preview.wav";
     const std::string aac = request.output + ".as-preview.m4a";
+    const std::string tmp = request.output + ".as-tmp.mp4";
+    const std::string sidecar = request.output + ".json";
     remove_file(wav);
     remove_file(aac);
+    remove_file(tmp);
     auto cleanup = [&] {
         remove_file(wav);
         remove_file(aac);
         remove_file(request.output + ".progress");
+        remove_file(tmp);
+        remove_file(sidecar);
     };
 
     audio::Pcm joined;
@@ -1137,8 +1180,8 @@ PreviewResult preview(const PreviewRequest &request) {
         audio::ExtractAudioRequest extract;
         extract.path = audio_source;
         extract.stream_index = request.audio_stream;
-        extract.start = origins[i];
-        extract.end = origins[i] + selected.clips[i].duration;
+        extract.start = map_time(origins[i]);
+        extract.end = extract.start + selected.clips[i].duration;
         extract.progress = [&](double fraction) {
             const double base = 5.0 + (50.0 * static_cast<double>(i) / selected.clips.size());
             const double step = 50.0 / selected.clips.size();
@@ -1199,9 +1242,9 @@ PreviewResult preview(const PreviewRequest &request) {
         return result;
     }
 
-    if (file_exists(request.output)) remove_file(request.output);
+    remove_file(tmp);
     AVFormatContext *raw_out = nullptr;
-    int status = avformat_alloc_output_context2(&raw_out, nullptr, "mp4", request.output.c_str());
+    int status = avformat_alloc_output_context2(&raw_out, nullptr, "mp4", tmp.c_str());
     if (status < 0 || !raw_out) {
         cleanup();
         result.error_code = "mux_failed";
@@ -1220,7 +1263,7 @@ PreviewResult preview(const PreviewRequest &request) {
     }
     video_out->time_base = AVRational{1, 90000};
     if (!(out->oformat->flags & AVFMT_NOFILE)) {
-        status = avio_open(&out->pb, request.output.c_str(), AVIO_FLAG_WRITE);
+        status = avio_open(&out->pb, tmp.c_str(), AVIO_FLAG_WRITE);
         if (status < 0) {
             cleanup();
             result.error_code = "mux_failed";
@@ -1264,7 +1307,15 @@ PreviewResult preview(const PreviewRequest &request) {
             return result;
         }
         AVStream *origin = audio_in->streams[audio];
-        while (av_read_frame(audio_in.get(), packet.get()) >= 0) {
+        for (;;) {
+            const int read_status = read_frame(audio_in.get(), packet.get(), error);
+            if (read_status == 0) break;
+            if (read_status < 0) {
+                cleanup();
+                result.error_code = "mux_failed";
+                result.error = error;
+                return result;
+            }
             if (packet->stream_index != audio) {
                 av_packet_unref(packet.get());
                 continue;
@@ -1290,6 +1341,36 @@ PreviewResult preview(const PreviewRequest &request) {
         return result;
     }
     write_preview_progress(request.output, 100, "mux");
+    json meta = {{"schemaVersion", 1},
+                 {"clips", json::array()},
+                 {"duration", timeline > 0 ? timeline : duration},
+                 {"audioStream", result.audio_stream},
+                 {"audioCodec", result.audio_codec},
+                 {"audioLanguage", result.audio_language}};
+    for (const auto &clip : result.clips) {
+        meta["clips"].push_back({{"start", clip.start}, {"duration", clip.duration}});
+    }
+    {
+        std::ofstream side(sidecar, std::ios::binary);
+        if (!side) {
+            cleanup();
+            result.error_code = "preview_failed";
+            result.error = "Cannot write preview sidecar";
+            return result;
+        }
+        side << meta.dump(2);
+    }
+    PublishRequest publish_request;
+    publish_request.staging = tmp;
+    publish_request.destination = request.output;
+    publish_request.overwrite = true;
+    const auto published = publish(publish_request);
+    if (!published.ok) {
+        cleanup();
+        result.error_code = published.error_code.empty() ? "preview_failed" : published.error_code;
+        result.error = published.error;
+        return result;
+    }
     remove_file(wav);
     remove_file(aac);
     remove_file(request.output + ".progress");

@@ -428,7 +428,13 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
         }
     };
 
-    while (av_read_frame(input.get(), packet.get()) >= 0) {
+    for (;;) {
+        const int read_status = av_read_frame(input.get(), packet.get());
+        if (read_status == AVERROR_EOF) break;
+        if (read_status < 0) {
+            result.error = "Read failed: " + av_message(read_status);
+            return result;
+        }
         if (should_stop()) {
             av_packet_unref(packet.get());
             result.error = "cancelled";
@@ -460,13 +466,16 @@ ExtractAudioResult extract_audio(const ExtractAudioRequest &request) {
             result.error = "cancelled";
             return result;
         }
-        if (avcodec_send_packet(codec.get(), packet.get()) >= 0) {
-            while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
-                convert(frame.get());
-                av_frame_unref(frame.get());
-            }
-        }
+        const int sent = avcodec_send_packet(codec.get(), packet.get());
         av_packet_unref(packet.get());
+        if (sent < 0 && sent != AVERROR(EAGAIN) && sent != AVERROR_EOF) {
+            result.error = "Decode send failed: " + av_message(sent);
+            return result;
+        }
+        while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
+            convert(frame.get());
+            av_frame_unref(frame.get());
+        }
     }
     avcodec_send_packet(codec.get(), nullptr);
     while (avcodec_receive_frame(codec.get(), frame.get()) >= 0) {
@@ -526,6 +535,10 @@ SyncResult sync_audio(const SyncRequest &request) {
     concatenated.channels = foreign.channels;
     const int n = static_cast<int>(request.anchors.size()) - 1;
     for (int i = 0; i < n; ++i) {
+        if (request.cancel && request.cancel()) {
+            result.error = "cancelled";
+            return result;
+        }
         SegmentSpec spec;
         spec.ref_start = request.anchors[i].first;
         spec.ref_end = request.anchors[i + 1].first;
@@ -633,7 +646,17 @@ ExtractSubtitlesResult extract_subtitles(const ExtractSubtitlesRequest &request)
         return nullptr;
     };
 
-    while (av_read_frame(input.get(), packet.get()) >= 0) {
+    for (;;) {
+        if (request.cancel && request.cancel()) {
+            result.error = "cancelled";
+            return result;
+        }
+        const int read_status = av_read_frame(input.get(), packet.get());
+        if (read_status == AVERROR_EOF) break;
+        if (read_status < 0) {
+            result.error = "Read failed: " + av_message(read_status);
+            return result;
+        }
         Pending *item = find_pending(packet->stream_index);
         if (!item) {
             av_packet_unref(packet.get());
@@ -694,6 +717,10 @@ ExtractSubtitlesResult extract_subtitles(const ExtractSubtitlesRequest &request)
         file.format = subtitles::kind_name(item.kind);
 
         if (file.passthrough) {
+            if (item.bitmap.empty()) {
+                result.error = "Empty PGS (.sup) subtitle stream";
+                return result;
+            }
             std::ofstream out(file.path, std::ios::binary);
             if (out && !item.bitmap.empty()) {
                 out.write(reinterpret_cast<const char *>(item.bitmap.data()),

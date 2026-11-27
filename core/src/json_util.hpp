@@ -2,7 +2,9 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 #include <string>
+#include <typeinfo>
 
 #include <nlohmann/json.hpp>
 
@@ -29,6 +31,16 @@ template <typename Operation>
 char *guarded(Operation &&operation) {
     try {
         return copy_json(operation());
+    } catch (const json::parse_error &error) {
+        return copy_json(failure("invalid_request", std::string("JSON parse error: ") + error.what()));
+    } catch (const json::out_of_range &error) {
+        return copy_json(failure("invalid_request", std::string("Missing field: ") + error.what()));
+    } catch (const json::type_error &error) {
+        return copy_json(failure("invalid_request", std::string("Invalid field type: ") + error.what()));
+    } catch (const std::exception &error) {
+        std::string message = error.what();
+        if (message.size() > 400) message.resize(400);
+        return copy_json(failure("internal_error", std::string(typeid(error).name()) + ": " + message));
     } catch (...) {
         try {
             return copy_json(failure("internal_error", "Native operation failed"));

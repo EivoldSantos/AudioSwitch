@@ -28,6 +28,15 @@ inline std::string av_message(int status) {
     return text;
 }
 
+// 1 = pacote, 0 = EOF, -1 = erro de I/O (nao tratar como fim de arquivo).
+inline int read_frame(AVFormatContext *ctx, AVPacket *pkt, std::string &error) {
+    const int status = av_read_frame(ctx, pkt);
+    if (status >= 0) return 1;
+    if (status == AVERROR_EOF) return 0;
+    error = av_message(status);
+    return -1;
+}
+
 struct FormatDeleter {
     void operator()(AVFormatContext *c) const { avformat_close_input(&c); }
 };

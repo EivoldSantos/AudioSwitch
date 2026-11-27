@@ -3,25 +3,36 @@
 #include "audio.hpp"
 #include "cache.hpp"
 #include "commit.hpp"
+#include "io_utf8.hpp"
+#include "job_state.hpp"
 #include "mux.hpp"
 #include "pairing.hpp"
 #include "probe.hpp"
 #include "store.hpp"
+#include "subtitles.hpp"
 #include "temporal.hpp"
 #include "tracks.hpp"
 #include "visual.hpp"
 #include "wav.hpp"
 
+#include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cwctype>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <sstream>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
 #endif
 #include <windows.h>
 #endif
@@ -31,18 +42,80 @@ namespace {
 
 using audioswitch::failure;
 
-std::string make_id(const JobConfig &config) {
-    if (!config.job_id.empty()) return config.job_id;
-    const auto slash = config.output.find_last_of("\\/");
-    auto name = slash == std::string::npos ? config.output : config.output.substr(slash + 1);
-    const auto dot = name.find_last_of('.');
-    if (dot != std::string::npos) name = name.substr(0, dot);
-    if (name.empty()) name = "job";
-    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
-                         std::chrono::system_clock::now().time_since_epoch())
-                         .count();
-    return name + "-" + std::to_string(now);
+bool looks_like_episode(const std::string &id) {
+    if (id.size() < 6) return false;
+    size_t i = 0;
+    if (id[i] == 'S' || id[i] == 's') ++i;
+    else return false;
+    if (i >= id.size() || !std::isdigit(static_cast<unsigned char>(id[i]))) return false;
+    while (i < id.size() && std::isdigit(static_cast<unsigned char>(id[i]))) ++i;
+    if (i >= id.size() || (id[i] != 'E' && id[i] != 'e')) return false;
+    ++i;
+    if (i >= id.size() || !std::isdigit(static_cast<unsigned char>(id[i]))) return false;
+    while (i < id.size() && std::isdigit(static_cast<unsigned char>(id[i]))) ++i;
+    return i == id.size();
 }
+
+std::string random_uuid() {
+    uint8_t bytes[16]{};
+#ifdef _WIN32
+    LARGE_INTEGER counter;
+    QueryPerformanceCounter(&counter);
+    const auto now = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+    const auto tid = std::hash<std::thread::id>{}(std::this_thread::get_id());
+    uint64_t seed = static_cast<uint64_t>(counter.QuadPart) ^ static_cast<uint64_t>(now) ^ static_cast<uint64_t>(tid);
+    for (int i = 0; i < 16; ++i) {
+        seed = seed * 6364136223846793005ull + 1;
+        bytes[i] = static_cast<uint8_t>(seed >> 32);
+    }
+#else
+    for (int i = 0; i < 16; ++i) bytes[i] = static_cast<uint8_t>(i * 17 + 3);
+#endif
+    bytes[6] = static_cast<uint8_t>((bytes[6] & 0x0f) | 0x40);
+    bytes[8] = static_cast<uint8_t>((bytes[8] & 0x3f) | 0x80);
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(36);
+    for (int i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) out.push_back('-');
+        out.push_back(hex[bytes[i] >> 4]);
+        out.push_back(hex[bytes[i] & 0x0f]);
+    }
+    return out;
+}
+
+std::string make_id(JobConfig &config) {
+    if (looks_like_episode(config.job_id)) {
+        if (config.display_id.empty()) config.display_id = config.job_id;
+        config.job_id.clear();
+    }
+    if (!config.job_id.empty()) return config.job_id;
+    return random_uuid();
+}
+
+struct WorkDirGuard {
+    std::string path;
+    ~WorkDirGuard() {
+        if (!path.empty()) io::remove_tree(path);
+    }
+};
+
+struct StageClock {
+    json stages = json::object();
+    std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point mark = start;
+    void lap(const char *name) {
+        const auto now = std::chrono::steady_clock::now();
+        stages[name] = std::chrono::duration<double, std::milli>(now - mark).count();
+        mark = now;
+    }
+    json finish() {
+        const auto now = std::chrono::steady_clock::now();
+        return {{"schemaVersion", 1},
+                {"totalMs", std::chrono::duration<double, std::milli>(now - start).count()},
+                {"stages", stages}};
+    }
+};
 
 std::string join(const std::string &dir, const std::string &name) {
     if (dir.empty()) return name;
@@ -129,10 +202,19 @@ std::string csv_text(const std::vector<temporal::Segment> &segments) {
     return text;
 }
 
-void save_row(const std::string &id, const std::string &status, const std::string &stage, const JobConfig &config,
+bool save_row(const std::string &id, std::string status, std::string stage, const JobConfig &config,
               const json &checkpoint, const std::string &error) {
-    if (config.db_path.empty()) return;
-    store::JobRow row;
+    if (config.db_path.empty()) return true;
+    store::JobRow existing;
+    const bool had = store::load(id, existing);
+    if (had && existing.status == job_state::kCancelling && status != job_state::kCancelled &&
+        status != job_state::kFailed) {
+        status = existing.status;
+        stage = existing.stage.empty() ? stage : existing.stage;
+    } else if (had && !job_state::can_transition(existing.status, status) && existing.status != status) {
+        return true;
+    }
+    store::JobRow row = existing;
     row.id = id;
     row.status = status;
     row.stage = stage;
@@ -140,8 +222,10 @@ void save_row(const std::string &id, const std::string &status, const std::strin
     row.checkpoint = checkpoint.dump();
     row.output = config.output;
     row.error = error;
-    std::string ignored;
-    store::upsert(row, ignored);
+    if (had) row.attempt = existing.attempt;
+    std::string upsert_error;
+    if (!store::upsert(row, upsert_error)) return false;
+    return true;
 }
 
 bool cancel_requested(const std::string &id) { return store::peek_command(id) == "cancel"; }
@@ -207,7 +291,7 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
         bounds.foreign_end = audio.foreign_end;
         std::vector<std::pair<double, double>> existing;
         for (const auto &item : anchors) existing.emplace_back(item["ref"].get<double>(), item["foreign"].get<double>());
-        auto sampled = visual::sample_uniform(config.ref, config.foreign, existing, bounds, uniform);
+        auto sampled = visual::sample_uniform(config.ref, config.foreign, existing, bounds, uniform, keep);
         if (!sampled.error.empty()) return failure("extract_failed", sampled.error);
         for (const auto &pair : sampled.pairs) {
             push(pair.ref_time, pair.foreign_time, "visual", pair.ref_name, pair.foreign_name, pair.score);
@@ -259,6 +343,8 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     const std::string id = make_id(config);
     config.job_id = id;
     if (checkpoint.is_null() || !checkpoint.is_object()) checkpoint = json::object();
+    StageClock clock;
+    json warnings = json::array();
     auto fail = [&](const char *code, const std::string &message, const char *stage) {
         save_row(id, "failed", stage, config, checkpoint, message);
         return failure(code, message);
@@ -270,12 +356,16 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     if (config.ref.empty() || config.foreign.empty() || config.output.empty()) {
         return fail("invalid_request", "Reference, foreign and output paths are required", "prepare");
     }
+    if (!config.auto_detect && config.ref_stream_idx.empty() && config.foreign_stream_idx.empty()) {
+        return fail("invalid_request", "autoDetect is off; set refStreamIdx and foreignStreamIdx", "prepare");
+    }
     if (mux::file_exists(config.output) && !config.overwrite) {
         save_row(id, "skipped", "prepare", config, checkpoint, "Output already exists");
         return {{"schemaVersion", 1},
-                {"ok", true},
+                {"ok", false},
                 {"id", id},
                 {"status", "skipped"},
+                {"error", {{"code", "output_exists"}, {"message", "Output already exists"}}},
                 {"output", config.output}};
     }
     save_row(id, "analyzing", "prepare", config, checkpoint, {});
@@ -304,7 +394,22 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     if (foreign_chosen.tracks.empty()) return fail("no_foreign_audio", "No foreign audio tracks selected", "tracks");
 
     const std::string work = work_path(config, id);
-    ensure_dirs(work);
+    std::string dir_error;
+    if (!io::ensure_dirs(work, dir_error)) return fail("work_dir_failed", dir_error, "prepare");
+    WorkDirGuard work_guard;
+    work_guard.path = work;
+    {
+        const std::string owner = join(work, "owner.json");
+#ifdef _WIN32
+        json body = {{"jobId", id}, {"pid", static_cast<int>(GetCurrentProcessId())}};
+#else
+        json body = {{"jobId", id}, {"pid", 0}};
+#endif
+        std::string ignored;
+        const auto text = body.dump();
+        io::write_file(owner, text.data(), text.size(), ignored);
+    }
+    clock.lap("prepare");
 
     const std::string ref_wav = join(work, "ref.wav");
     audio::ExtractAudioRequest ref_extract{config.ref, ref_index, audio::kDefaultRate, audio::kDefaultChannels, ref_wav};
@@ -313,6 +418,8 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     if (extracted_ref.error == "cancelled") return cancelled_result(id, config, checkpoint, "audio");
     if (!extracted_ref.ok) return fail("extract_failed", extracted_ref.error, "audio");
     const auto ref_bounds = audio::audio_bounds_file(ref_wav, config.db_threshold);
+    extracted_ref.pcm.samples.clear();
+    extracted_ref.pcm.samples.shrink_to_fit();
     if (!ref_bounds.found) return fail("bounds_failed", "Reference audio bounds not found", "audio");
 
     std::vector<std::pair<tracks::Selected, std::string>> foreign_wavs;
@@ -337,6 +444,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         foreign_wavs.emplace_back(track, wav);
     }
     if (auto halt = halt_if_requested(id, config, checkpoint, "audio"); halt.contains("status")) return halt;
+    clock.lap("audio");
 
     json anchors = json::array();
     json stats;
@@ -345,11 +453,19 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         anchors = checkpoint["anchors"];
         checkpoint["cache"] = "resume";
     } else {
-        auto cached = cache::load_anchors(config);
+        if (cancel_requested(id)) return cancelled_result(id, config, checkpoint, "matching");
+        const std::string cache_key = config.use_cache ? cache::cache_key(config) : std::string();
+        auto cached = cache::load_anchors(config, cache_key);
         if (cached.hit && !config.force_sync_only) {
             anchors = cached.anchors;
             checkpoint["cache"] = "hit";
         } else {
+            if (config.max_workers > 0) {
+#ifdef _WIN32
+                // Orçamento global: FFmpeg/OpenCV herdado via variável de processo.
+                _putenv_s("OMP_NUM_THREADS", std::to_string(config.max_workers).c_str());
+#endif
+            }
             auto found = visual_anchors(config, audio_bounds, stats, id);
             if (found["ok"] != true) {
                 const auto code = found["error"]["code"].get<std::string>();
@@ -358,7 +474,9 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
             }
             anchors = found["anchors"];
             std::string cache_error;
-            cache::save_anchors(config, anchors, cache_error);
+            if (config.use_cache && !cache::save_anchors(config, cache_key, anchors, cache_error)) {
+                warnings.push_back({{"code", "cache_write_failed"}, {"message", cache_error}});
+            }
             checkpoint["cache"] = "miss";
         }
     }
@@ -401,6 +519,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
                            {"refEnd", audio_bounds.ref_end},
                            {"foreignStart", audio_bounds.foreign_start},
                            {"foreignEnd", audio_bounds.foreign_end}};
+    clock.lap("matching");
     save_row(id, "analyzing", "matching", config, checkpoint, {});
     if (auto halt = halt_if_requested(id, config, checkpoint, "matching"); halt.contains("status")) return halt;
     if (config.pause_after == "matching") {
@@ -429,7 +548,9 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         sync.anchors = times;
         sync.first_adjust_ms = config.first_segment_adjust;
         sync.last_adjust_ms = config.last_segment_adjust;
+        sync.cancel = [&] { return cancel_requested(id); };
         auto result = audio::sync_audio(sync);
+        if (result.error == "cancelled") return cancelled_result(id, config, checkpoint, "audio");
         if (!result.ok) return fail("sync_failed", result.error, "audio");
         mux::AddedTrack added;
         added.path = synced;
@@ -438,6 +559,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         synced_audio.push_back(std::move(added));
         ++out_n;
     }
+    clock.lap("sync");
 
     std::vector<mux::AddedTrack> subtitles;
     if (!config.no_subtitles) {
@@ -446,7 +568,9 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         request.output_dir = work;
         request.anchors = times;
         request.remap = true;
+        request.cancel = [&] { return cancel_requested(id); };
         auto extracted = audio::extract_subtitles(request);
+        if (extracted.error == "cancelled") return cancelled_result(id, config, checkpoint, "subtitles");
         if (extracted.ok) {
             for (const auto &file : extracted.files) {
                 mux::AddedTrack track;
@@ -454,6 +578,35 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
                 track.language = file.language.empty() ? config.foreign_lang : file.language;
                 if (track.language.empty()) track.language = "und";
                 subtitles.push_back(std::move(track));
+            }
+        } else if (!extracted.error.empty()) {
+            warnings.push_back({{"code", "subtitle_extract_failed"}, {"message", extracted.error}});
+        }
+        if (!config.subtitle.empty()) {
+            std::string text_error;
+            const std::string text = subtitles::read_text_file(config.subtitle, text_error);
+            if (text.empty()) {
+                warnings.push_back({{"code", "external_subtitle_failed"},
+                                    {"message", text_error.empty() ? "Cannot read external subtitle" : text_error}});
+            } else {
+                const auto kind = subtitles::detect_kind(config.subtitle, "");
+                auto remapped = subtitles::remap_text(text, kind, times);
+                if (!remapped.ok || remapped.output.empty()) {
+                    warnings.push_back({{"code", "external_subtitle_failed"},
+                                        {"message", remapped.error_message.empty() ? "Cannot remap external subtitle"
+                                                                                   : remapped.error_message}});
+                } else {
+                    const std::string dest = join(work, kind == subtitles::Kind::Ass ? "external-sub.ass" : "external-sub.srt");
+                    std::string write_error;
+                    if (!subtitles::write_text_file(dest, remapped.output, write_error)) {
+                        warnings.push_back({{"code", "external_subtitle_failed"}, {"message", write_error}});
+                    } else {
+                        mux::AddedTrack track;
+                        track.path = dest;
+                        track.language = config.foreign_lang.empty() ? "und" : config.foreign_lang;
+                        subtitles.push_back(std::move(track));
+                    }
+                }
             }
         }
     }
@@ -467,10 +620,14 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     mux_request.subtitles = subtitles;
     mux_request.codec = config.mux_codec;
     mux_request.bitrate = config.mux_bitrate;
-    mux_request.overwrite = config.overwrite || true;
+    mux_request.overwrite = config.overwrite;
     mux_request.clean_track_names = config.clean_track_names;
+    mux_request.cancel = [&] { return cancel_requested(id); };
     auto muxed = mux::mux(mux_request);
+    if (muxed.error_code == "cancelled") return cancelled_result(id, config, checkpoint, "mux");
     if (!muxed.ok) return fail(muxed.error_code.c_str(), muxed.error, "mux");
+    checkpoint["published"] = true;
+    checkpoint["publishedPath"] = config.output;
 
     if (config.extract_audio || config.extract_subtitles) {
         mux::ExtractSyncedRequest extract;
@@ -483,9 +640,15 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         if (config.delete_after_extract) mux::remove_file(config.output);
     }
     if (!config.output_csv.empty()) {
-        std::ofstream csv(config.output_csv, std::ios::binary);
-        csv << csv_text(segmented.segments);
+        const auto csv = csv_text(segmented.segments);
+        std::string csv_error;
+        if (!io::write_file(config.output_csv, csv.data(), csv.size(), csv_error)) {
+            warnings.push_back({{"code", "csv_write_failed"}, {"message", csv_error}});
+        }
     }
+    clock.lap("mux");
+    checkpoint["profile"] = clock.finish();
+    checkpoint["warnings"] = warnings;
     save_row(id, "completed", "done", config, checkpoint, {});
     return {{"schemaVersion", 1},
             {"ok", true},
@@ -496,6 +659,8 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
             {"trackCount", synced_audio.size()},
             {"subtitleCount", subtitles.size()},
             {"cache", checkpoint["cache"]},
+            {"warnings", warnings},
+            {"profile", checkpoint["profile"]},
             {"checkpoint", checkpoint}};
 }
 
@@ -503,7 +668,30 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
 
 json run_job(JobConfig config) {
     if (config.review_before_render && config.pause_after.empty()) config.pause_after = "matching";
-    return run_job_with(std::move(config), json::object(), false);
+    json checkpoint = json::object();
+    bool skip = false;
+    if (!config.db_path.empty() && !config.job_id.empty()) {
+        auto opened = store::open(config.db_path);
+        if (!opened.ok) return failure("store_failed", opened.error);
+        store::JobRow row;
+        if (store::load(config.job_id, row)) {
+            try {
+                auto stored = job_config_from_json(json::parse(row.config.empty() ? "{}" : row.config));
+                config.overwrite = stored.overwrite;
+                if (config.display_id.empty()) config.display_id = stored.display_id;
+            } catch (...) {
+            }
+            if (!row.checkpoint.empty()) {
+                try {
+                    checkpoint = json::parse(row.checkpoint);
+                    skip = checkpoint.contains("anchors") && checkpoint["anchors"].is_array() &&
+                           !checkpoint["anchors"].empty();
+                } catch (...) {
+                }
+            }
+        }
+    }
+    return run_job_with(std::move(config), std::move(checkpoint), skip);
 }
 
 json enqueue_job(JobConfig config) {
@@ -516,6 +704,7 @@ json enqueue_job(JobConfig config) {
     const std::string id = make_id(config);
     config.job_id = id;
     store::allow_write(id);
+    store::clear_command(id);
     json checkpoint = json::object();
     save_row(id, "queued", "queued", config, checkpoint, {});
     return {{"schemaVersion", 1},
@@ -526,11 +715,10 @@ json enqueue_job(JobConfig config) {
             {"config", job_config_to_json(config)}};
 }
 
-json resume_job(const std::string &id) {
+json resume_job(const std::string &id, bool defer) {
     store::JobRow row;
     if (!store::load(id, row)) return failure("not_found", "Job was not found");
-    if (row.status != "paused" && row.status != "interrupted" && row.status != "failed"
-        && row.status != "cancelled") {
+    if (!job_state::can_resume(row.status)) {
         return failure("invalid_state", "Job cannot be resumed from status " + row.status);
     }
     JobConfig config;
@@ -542,7 +730,15 @@ json resume_job(const std::string &id) {
     config.job_id = id;
     config.review_before_render = false;
     config.pause_after.clear();
-    config.overwrite = true;
+    store::clear_command(id);
+    store::allow_write(id);
+    row.status = job_state::kQueued;
+    row.stage = "queued";
+    row.attempt = row.attempt + 1;
+    row.config = job_config_to_json(config).dump();
+    row.error.clear();
+    std::string error;
+    if (!store::upsert(row, error)) return failure("store_failed", error);
     json checkpoint = json::object();
     if (!row.checkpoint.empty()) {
         try {
@@ -550,9 +746,15 @@ json resume_job(const std::string &id) {
         } catch (...) {
         }
     }
-    const bool skip = checkpoint.contains("anchors") && checkpoint["anchors"].is_array() &&
-                      !checkpoint["anchors"].empty();
-    return run_job_with(std::move(config), std::move(checkpoint), skip);
+    json queued = {{"schemaVersion", 1},
+                   {"ok", true},
+                   {"id", id},
+                   {"status", job_state::kQueued},
+                   {"stage", "queued"},
+                   {"checkpoint", checkpoint},
+                   {"config", job_config_to_json(config)}};
+    if (defer) return queued;
+    return run_job(std::move(config));
 }
 
 json scan_batch(const JobConfig &config) {

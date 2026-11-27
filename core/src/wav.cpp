@@ -1,5 +1,7 @@
 #include "wav.hpp"
 
+#include "io_utf8.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -28,12 +30,26 @@ void put_u32(std::vector<unsigned char> &out, uint32_t value) {
 }
 
 bool read_all(const std::string &path, std::vector<unsigned char> &bytes, std::string &error) {
-    std::ifstream in(path, std::ios::binary);
+    FILE *in = io::open_utf8(path, "rb");
     if (!in) {
         error = "WAV file not found";
         return false;
     }
-    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    std::fseek(in, 0, SEEK_END);
+    const long size = std::ftell(in);
+    std::fseek(in, 0, SEEK_SET);
+    if (size < 0) {
+        std::fclose(in);
+        error = "WAV file not found";
+        return false;
+    }
+    bytes.resize(static_cast<size_t>(size));
+    const size_t got = size ? std::fread(bytes.data(), 1, static_cast<size_t>(size), in) : 0;
+    std::fclose(in);
+    if (got != static_cast<size_t>(size)) {
+        error = "WAV file not found";
+        return false;
+    }
     return true;
 }
 
@@ -54,12 +70,18 @@ bool write_wav(const std::string &path, const Pcm &pcm, std::string &error) {
         error = "Invalid WAV format";
         return false;
     }
+    const uint64_t data_bytes = static_cast<uint64_t>(pcm.samples.size()) * 2ull;
+    if (data_bytes > 0xffffffffull - 36ull) {
+        error = "wav_too_large";
+        return false;
+    }
     const uint16_t channels = static_cast<uint16_t>(pcm.channels);
     const uint32_t rate = static_cast<uint32_t>(pcm.rate);
     const uint16_t align = static_cast<uint16_t>(channels * 2);
-    const uint32_t data_size = static_cast<uint32_t>(pcm.samples.size() * 2);
+    const uint32_t data_size = static_cast<uint32_t>(data_bytes);
+    unsigned char header[44];
     std::vector<unsigned char> bytes;
-    bytes.reserve(44 + data_size);
+    bytes.reserve(44);
     bytes.insert(bytes.end(), {'R', 'I', 'F', 'F'});
     put_u32(bytes, 36 + data_size);
     bytes.insert(bytes.end(), {'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
@@ -72,19 +94,29 @@ bool write_wav(const std::string &path, const Pcm &pcm, std::string &error) {
     put_u16(bytes, 16);
     bytes.insert(bytes.end(), {'d', 'a', 't', 'a'});
     put_u32(bytes, data_size);
-    for (int16_t sample : pcm.samples) {
-        put_u16(bytes, static_cast<uint16_t>(sample));
-    }
-    std::ofstream out(path, std::ios::binary);
+    std::memcpy(header, bytes.data(), 44);
+    FILE *out = io::open_utf8(path, "wb");
     if (!out) {
         error = "Cannot write WAV";
         return false;
     }
-    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!out) {
+    if (std::fwrite(header, 1, 44, out) != 44) {
+        std::fclose(out);
         error = "Cannot write WAV";
         return false;
     }
+    const size_t sample_bytes = pcm.samples.size() * sizeof(int16_t);
+    if (sample_bytes && std::fwrite(pcm.samples.data(), 1, sample_bytes, out) != sample_bytes) {
+        std::fclose(out);
+        error = "Cannot write WAV";
+        return false;
+    }
+    if (std::fflush(out) != 0) {
+        std::fclose(out);
+        error = "Cannot write WAV";
+        return false;
+    }
+    std::fclose(out);
     return true;
 }
 

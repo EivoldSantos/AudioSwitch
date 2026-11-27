@@ -59,6 +59,7 @@ struct JobConfig {
     std::string db_path;
     std::string work_dir;
     std::string job_id;
+    std::string display_id;
     std::string pause_after;
 };
 

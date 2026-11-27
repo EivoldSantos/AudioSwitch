@@ -8,6 +8,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ struct MuxRequest {
     bool overwrite = false;
     bool clean_track_names = false;
     bool verify_reentrancy = false;
+    std::function<bool()> cancel;
 };
 
 struct ExtractSyncedRequest {
@@ -82,6 +84,8 @@ struct PreviewRequest {
     double speech_start = 0;
     double speech_end = 0;
     double db_threshold = -40;
+    bool map_audio = false;
+    json anchors = json::array();
 };
 
 struct PreviewResult {

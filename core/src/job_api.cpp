@@ -2,6 +2,7 @@
 
 #include "config.hpp"
 #include "job.hpp"
+#include "job_state.hpp"
 #include "json_util.hpp"
 #include "store.hpp"
 
@@ -77,7 +78,7 @@ extern "C" char *as_job_resume(const char *request_json) {
         json request = parse_config(request_json);
         if (request.contains("ok") && request["ok"] == false) return request;
         if (request.contains("path")) store::open(request["path"].get<std::string>());
-        return job::resume_job(request.at("id").get<std::string>());
+        return job::resume_job(request.at("id").get<std::string>(), request.value("defer", false));
     });
 }
 
@@ -108,9 +109,12 @@ extern "C" char *as_job_control(const char *request_json) {
         std::string status;
         if (store::load(id, row)) {
             status = row.status;
-            if (action == "cancel") {
+            if (row.status == "cancelling") {
+                status = row.status;
+            } else if (action == "cancel") {
                 if (row.status == "queued" || row.status == "paused" || row.status == "interrupted") {
                     row.status = "cancelled";
+                    store::take_command(id);
                 } else if (row.status == "analyzing" || row.status == "rendering" || row.status == "publishing") {
                     row.status = "cancelling";
                 }
@@ -152,6 +156,30 @@ extern "C" char *as_job_delete(const char *request_json) {
             body["config"] = listed["config"];
         }
         return body;
+    });
+}
+
+extern "C" char *as_job_claim(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("path")) store::open(request["path"].get<std::string>());
+        const auto id = request.at("id").get<std::string>();
+        std::string error;
+        if (!store::claim_queued(id, error)) {
+            return failure("not_claimed", error.empty() ? "Job is not queued" : error);
+        }
+        return json{{"schemaVersion", 1}, {"ok", true}, {"id", id}, {"status", "analyzing"}};
+    });
+}
+
+extern "C" char *as_job_transitions(const char *request_json) {
+    return guarded([&] {
+        (void)request_json;
+        json rows = json::array();
+        for (const auto &item : audioswitch::job_state::transitions()) {
+            rows.push_back({{"from", item.first}, {"to", item.second}});
+        }
+        return json{{"schemaVersion", 1}, {"ok", true}, {"transitions", std::move(rows)}};
     });
 }
 
