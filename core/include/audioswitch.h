@@ -151,6 +151,13 @@ char *as_log_configure(const char *request_json);
 /* Join the writer thread and stop logging. Request may be empty JSON. */
 char *as_log_close(const char *request_json);
 
+/* GPU acceleration: adapters, capabilities, quarantine and session codecs. */
+char *as_hw_info(const char *options_json);
+char *as_hw_redetect(void);
+char *as_hw_benchmark(const char *options_json);
+char *as_hw_reenable(const char *combination_json);
+char *as_set_session_caps(const char *json_text);
+
 #ifdef __cplusplus
 }
 #endif

@@ -141,6 +141,11 @@ JobConfig job_config_from_json(const json &value) {
     config.batch_id = str(value, "batchId");
     config.display_id = str(value, "displayId");
     config.pause_after = str(value, "pauseAfter");
+    config.hwaccel = str(value, "hwaccel", "inherit");
+    config.gpu_adapter = str(value, "gpuAdapter");
+    config.require_gpu = flag(value, "requireGpu", false);
+    config.fast_analysis = flag(value, "fastAnalysis", false);
+    config.gpu_compare = flag(value, "gpuCompare", false);
     return config;
 }
 
@@ -215,7 +220,12 @@ json job_config_to_json(const JobConfig &config) {
             {"jobId", config.job_id},
             {"batchId", config.batch_id},
             {"displayId", config.display_id},
-            {"pauseAfter", config.pause_after}};
+            {"pauseAfter", config.pause_after},
+            {"hwaccel", config.hwaccel},
+            {"gpuAdapter", config.gpu_adapter},
+            {"requireGpu", config.require_gpu},
+            {"fastAnalysis", config.fast_analysis},
+            {"gpuCompare", config.gpu_compare}};
 }
 
 }  // namespace audioswitch

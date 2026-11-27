@@ -39,6 +39,11 @@ extern "C" {
     fn as_log_flush(request_json: *const c_char) -> *mut c_char;
     fn as_log_configure(request_json: *const c_char) -> *mut c_char;
     fn as_log_close(request_json: *const c_char) -> *mut c_char;
+    fn as_hw_info(request_json: *const c_char) -> *mut c_char;
+    fn as_hw_redetect() -> *mut c_char;
+    fn as_hw_benchmark(request_json: *const c_char) -> *mut c_char;
+    fn as_hw_reenable(request_json: *const c_char) -> *mut c_char;
+    fn as_set_session_caps(request_json: *const c_char) -> *mut c_char;
 }
 
 /// Calls a native function that takes UTF-8 text and returns a v1 JSON envelope.
@@ -237,6 +242,39 @@ pub fn log_configure(request_json: &str) -> Result<serde_json::Value, String> {
 /// Join the writer thread (see `as_log_close`).
 pub fn log_close(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_log_close, request_json)
+}
+
+/// GPU adapters, capabilities and quarantine (see `as_hw_info`).
+pub fn hw_info(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_hw_info, request_json)
+}
+
+/// Ignore the capability cache and detect GPUs again (see `as_hw_redetect`).
+pub fn hw_redetect() -> Result<serde_json::Value, String> {
+    unsafe {
+        let result = as_hw_redetect();
+        if result.is_null() {
+            return Err("Native call ran out of memory.".into());
+        }
+        let parsed = serde_json::from_slice(std::ffi::CStr::from_ptr(result).to_bytes());
+        as_string_free(result);
+        parsed.map_err(|error| error.to_string())
+    }
+}
+
+/// Compare CPU and GPU decode throughput (see `as_hw_benchmark`).
+pub fn hw_benchmark(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_hw_benchmark, request_json)
+}
+
+/// Remove a codec/adapter pair from quarantine (see `as_hw_reenable`).
+pub fn hw_reenable(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_hw_reenable, request_json)
+}
+
+/// WebView2 playable codecs and GPU prefs for this session (see `as_set_session_caps`).
+pub fn set_session_caps(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_set_session_caps, request_json)
 }
 
 /// Failure in the same v1 envelope that the native core returns.

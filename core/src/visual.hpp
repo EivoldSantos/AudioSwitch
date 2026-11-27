@@ -95,12 +95,18 @@ struct SceneRequest {
     bool keep_aspect = false;
     bool with_detail = false;  // calcula pHash e tamanho do PNG (quadros de referencia)
     std::string dump_dir;      // diagnostico: grava o cinza integral (.full) e o redimensionado (.match) de cada quadro
+    std::string hwaccel = "auto";
+    std::string gpu_adapter;
+    bool require_gpu = false;
 };
 
 struct SceneResult {
     std::vector<SceneFrame> frames;
     double duration = 0.0;     // duracao do contêiner (0 se desconhecida)
     std::string error;
+    std::string hw_backend = "cpu";
+    std::string hw_adapter;
+    std::string hw_reason;
 };
 
 using ProgressFn = std::function<bool(double fraction)>;  // false cancela
@@ -114,6 +120,10 @@ struct GrabRequest {
     double time = 0.0;  // -ss do CLI, impresso com %.6f
     int width = 854;
     int height = 480;
+    std::string hwaccel = "auto";
+    std::string gpu_adapter;
+    bool require_gpu = false;
+    double seek_interval = 0;
 };
 
 struct GrabResult {

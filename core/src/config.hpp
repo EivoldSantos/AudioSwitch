@@ -75,6 +75,11 @@ struct JobConfig {
     std::string batch_id;
     std::string display_id;
     std::string pause_after;
+    std::string hwaccel = "inherit";
+    std::string gpu_adapter;
+    bool require_gpu = false;
+    bool fast_analysis = false;
+    bool gpu_compare = false;
 };
 
 JobConfig default_job_config();

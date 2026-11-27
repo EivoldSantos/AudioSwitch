@@ -48,7 +48,10 @@ fn main() {
     ] {
         println!("cargo:rustc-link-lib=static={name}");
     }
-    for name in ["bcrypt", "ole32", "psapi", "user32", "advapi32", "shell32"] {
+    for name in [
+        "bcrypt", "ole32", "psapi", "user32", "advapi32", "shell32", "d3d11", "dxgi", "dxguid", "uuid", "mfplat",
+        "mf", "mfuuid", "strmiids",
+    ] {
         println!("cargo:rustc-link-lib={name}");
     }
 }

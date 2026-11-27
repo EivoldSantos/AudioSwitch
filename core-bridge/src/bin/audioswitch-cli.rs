@@ -31,7 +31,9 @@ const USAGE: &str = "Usage:
   audioswitch-cli extract-subtitles <request.json|->
   audioswitch-cli mux <request.json|->
   audioswitch-cli publish <request.json|->
-  audioswitch-cli extract-synced <request.json|->";
+  audioswitch-cli extract-synced <request.json|->
+  audioswitch-cli hw-info [--json]
+  audioswitch-cli hw-test [--json]";
 
 const ENGINE_MIGRATE: &str =
     "--engine is ignored. AudioSwitch no longer launches a Python engine; remove the flag.";
@@ -129,6 +131,11 @@ fn apply_flags(config: &mut serde_json::Value, flags: &[String]) -> Result<(), S
             "--work-dir" => config["workDir"] = take_value(flag, &mut rest)?.into(),
             "--job-id" => config["jobId"] = take_value(flag, &mut rest)?.into(),
             "--pause-after" => config["pauseAfter"] = take_value(flag, &mut rest)?.into(),
+            "--hwaccel" => config["hwaccel"] = take_value(flag, &mut rest)?.into(),
+            "--gpu" => config["gpuAdapter"] = take_value(flag, &mut rest)?.into(),
+            "--gpu-sessions" => config["gpuSessions"] = parse_i64(take_value(flag, &mut rest)?)?,
+            "--fast-analysis" => config["fastAnalysis"] = true.into(),
+            "--require-gpu" => config["requireGpu"] = true.into(),
             "--engine" => {
                 eprintln!("{ENGINE_MIGRATE}");
                 if rest.peek().is_some_and(|value| !value.starts_with('-')) {
@@ -263,6 +270,38 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let code = match command.as_str() {
+        "hw-info" => {
+            let json_flag = rest.iter().any(|item| item == "--json");
+            let result = audioswitch_core::hw_info("{}");
+            if json_flag {
+                finish(result)
+            } else {
+                match result {
+                    Ok(value) => {
+                        if let Some(adapters) = value.get("adapters").and_then(|item| item.as_array()) {
+                            if adapters.is_empty() {
+                                println!("Nenhuma GPU compatível encontrada. O AudioSwitch usa a CPU normalmente.");
+                            }
+                            for adapter in adapters {
+                                let name = adapter.get("name").and_then(|item| item.as_str()).unwrap_or("?");
+                                let driver = adapter.get("driver").and_then(|item| item.as_str()).unwrap_or("");
+                                let encoder = adapter
+                                    .get("previewEncoder")
+                                    .and_then(|item| item.as_str())
+                                    .unwrap_or("");
+                                println!("{name}  {driver}  preview={encoder}");
+                            }
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+        }
+        "hw-test" => finish(audioswitch_core::hw_redetect().and_then(|_| audioswitch_core::hw_benchmark("{}"))),
         "probe" if rest.len() == 1 => finish(audioswitch_core::probe(&rest[0])),
         "force-points" if rest.len() == 1 => finish(audioswitch_core::force_points(&rest[0])),
         "sync" => sync_or_batch("sync", &rest),

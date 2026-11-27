@@ -6,6 +6,8 @@
 #include "log_json.hpp"
 #include "preview_select.hpp"
 #include "subtitles.hpp"
+#include "hw/hw_preview.hpp"
+#include "hw/hw_policy.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1465,15 +1467,20 @@ PreviewResult preview(const PreviewRequest &request) {
     if (!open_input(request.path, video_in, error, request.job_id)) {
         return fail("open_failed", error, "open");
     }
-    const int video = first_stream(video_in.get(), AVMEDIA_TYPE_VIDEO);
+    int video = first_stream(video_in.get(), AVMEDIA_TYPE_VIDEO);
     if (video < 0) {
         return fail("no_media", "No video stream to preview", "open");
     }
-    const auto video_codec = video_in->streams[video]->codecpar->codec_id;
-    if (video_codec != AV_CODEC_ID_H264 && video_codec != AV_CODEC_ID_MPEG4 && video_codec != AV_CODEC_ID_MJPEG) {
-        const char *codec_name = avcodec_get_name(video_codec);
-        return fail("unsupported_preview", "Preview needs H.264, MPEG-4 or MJPEG video", "open",
-                    {{"videoCodec", codec_name ? codec_name : ""}});
+    const auto *vpar = video_in->streams[video]->codecpar;
+    const bool remux_ok = audioswitch::hw::video_can_remux(vpar->codec_id, vpar->profile, vpar->format,
+                                                            vpar->bits_per_raw_sample);
+    std::string proxy_video;
+    if (!remux_ok) {
+        if (!audioswitch::hw::global_prefs().preview) {
+            const char *codec_name = avcodec_get_name(vpar->codec_id);
+            return fail("unsupported_preview", "Preview needs H.264, MPEG-4 or MJPEG video", "open",
+                        {{"videoCodec", codec_name ? codec_name : ""}});
+        }
     }
 
     double duration = 0;
@@ -1530,6 +1537,21 @@ PreviewResult preview(const PreviewRequest &request) {
                              {"subtitle", subtitle_path}},
                             request.job_id, request.batch_id);
 
+    if (!remux_ok) {
+        proxy_video = request.output + ".as-preview.video.mp4";
+        std::string proxy_error;
+        write_preview_progress(request.output, 3, "encode");
+        if (!audioswitch::hw::proxy_preview_video(
+                request.path, selected.clips, proxy_video, proxy_error, [&](double fraction) {
+                    write_preview_progress(request.output, 3.0 + fraction * 50.0, "encode");
+                })) {
+            return fail("unsupported_preview",
+                        proxy_error.empty() ? "Não foi possível gerar o preview deste vídeo neste computador"
+                                            : proxy_error,
+                        "encode", {{"encoder", audioswitch::hw::preview_encoder_name()}});
+        }
+    }
+
     auto map_time = [&](double time) {
         if (!request.map_audio || !request.anchors.is_array() || request.anchors.size() < 2) return time;
         struct Point { double ref = 0; double foreign = 0; };
@@ -1574,6 +1596,7 @@ PreviewResult preview(const PreviewRequest &request) {
         remove_file(tmp);
         remove_file(sidecar);
         remove_file(sidecar_tmp);
+        if (!proxy_video.empty()) remove_file(proxy_video);
     };
 
     audio::Pcm joined;
@@ -1637,6 +1660,18 @@ PreviewResult preview(const PreviewRequest &request) {
 
     remove_file(tmp);
     AVFormatContext *raw_out = nullptr;
+    if (!proxy_video.empty()) {
+        video_in.reset();
+        if (!open_input(proxy_video, video_in, error, request.job_id)) {
+            cleanup();
+            return fail("open_failed", error, "open");
+        }
+        video = first_stream(video_in.get(), AVMEDIA_TYPE_VIDEO);
+        if (video < 0) {
+            cleanup();
+            return fail("no_media", "No video stream to preview", "open");
+        }
+    }
     int status = avformat_alloc_output_context2(&raw_out, nullptr, "mp4", tmp.c_str());
     if (status < 0 || !raw_out) {
         cleanup();
@@ -1686,23 +1721,45 @@ PreviewResult preview(const PreviewRequest &request) {
     write_preview_progress(request.output, 85, "mux");
     PreviewMuxState video_ts;
     double timeline = 0;
-    for (size_t i = 0; i < selected.clips.size(); ++i) {
-        const int64_t clip_start = video_ts.last_dts == AV_NOPTS_VALUE ? 0 : video_ts.last_dts + 1;
-        if (!copy_video_clip(video_in.get(), video, out.get(), video_out, origins[i], selected.clips[i].duration,
-                             clip_start, video_ts, request.job_id, error)) {
+    if (!proxy_video.empty()) {
+        double proxy_duration = 0;
+        for (const auto &clip : selected.clips) proxy_duration += clip.duration;
+        if (!copy_video_clip(video_in.get(), video, out.get(), video_out, 0, proxy_duration, 0, video_ts, request.job_id,
+                             error)) {
             abort_mux();
             return fail("mux_failed", error, "mux");
         }
-        PreviewClip stored;
-        stored.start = origins[i];
-        stored.duration = selected.clips[i].duration;
-        result.clips.push_back(stored);
         if (video_ts.last_dts != AV_NOPTS_VALUE) {
             timeline = (video_ts.last_dts + 1) * av_q2d(video_out->time_base);
         } else {
-            timeline += selected.clips[i].duration;
+            timeline = proxy_duration;
         }
-        write_preview_progress(request.output, 85.0 + 14.0 * static_cast<double>(i + 1) / selected.clips.size(), "mux");
+        for (size_t i = 0; i < selected.clips.size(); ++i) {
+            PreviewClip stored;
+            stored.start = origins[i];
+            stored.duration = selected.clips[i].duration;
+            result.clips.push_back(stored);
+        }
+    } else {
+        for (size_t i = 0; i < selected.clips.size(); ++i) {
+            const int64_t clip_start = video_ts.last_dts == AV_NOPTS_VALUE ? 0 : video_ts.last_dts + 1;
+            if (!copy_video_clip(video_in.get(), video, out.get(), video_out, origins[i], selected.clips[i].duration,
+                                 clip_start, video_ts, request.job_id, error)) {
+                abort_mux();
+                return fail("mux_failed", error, "mux");
+            }
+            PreviewClip stored;
+            stored.start = origins[i];
+            stored.duration = selected.clips[i].duration;
+            result.clips.push_back(stored);
+            if (video_ts.last_dts != AV_NOPTS_VALUE) {
+                timeline = (video_ts.last_dts + 1) * av_q2d(video_out->time_base);
+            } else {
+                timeline += selected.clips[i].duration;
+            }
+            write_preview_progress(request.output, 85.0 + 14.0 * static_cast<double>(i + 1) / selected.clips.size(),
+                                   "mux");
+        }
     }
     {
         PacketPtr packet(av_packet_alloc());

@@ -58,6 +58,8 @@ static void test_config_roundtrip() {
                 {"diagnosticTracks", json::array({json({{"role", "ref"}, {"index", 1}})})},
                 {"outputTracks", json::array({json({{"role", "foreign"}, {"index", 2}})})},
                 {"skipDiagnostic", true},
+                {"hwaccel", "gpu"},
+                {"requireGpu", true},
                 {"sceneThreshold", 0.3},
                 {"useCache", false},
                 {"overwrite", true}};
@@ -69,6 +71,8 @@ static void test_config_roundtrip() {
     CHECK(config.diagnostic_tracks.size() == 1 && config.diagnostic_tracks[0].index == 1);
     CHECK(config.output_tracks.size() == 1 && config.output_tracks[0].role == "foreign");
     CHECK(config.skip_diagnostic);
+    CHECK(config.hwaccel == "gpu");
+    CHECK(config.require_gpu);
     CHECK(config.scene_threshold == 0.3);
     CHECK(!config.use_cache);
     CHECK(config.overwrite);
@@ -77,6 +81,8 @@ static void test_config_roundtrip() {
     CHECK(back.mux_codec == "aac");
     CHECK(back.output_tracks.size() == 1 && back.output_tracks[0].index == 2);
     CHECK(back.skip_diagnostic);
+    CHECK(back.hwaccel == "gpu");
+    CHECK(back.require_gpu);
 }
 
 static void test_pairing_goldens() {

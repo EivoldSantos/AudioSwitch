@@ -135,6 +135,12 @@ json find_anchors(const char *request_json) {
         options.precise = request.value("precise", false);
         options.keep_aspect = request.value("keepAspect", false);
         uniform = parse_uniform_options(request);
+        const auto hwaccel = request.value("hwaccel", std::string("auto"));
+        const auto gpu_adapter = request.value("gpuAdapter", std::string());
+        const auto require_gpu = request.value("requireGpu", false);
+        ref_request.hwaccel = foreign_request.hwaccel = hwaccel;
+        ref_request.gpu_adapter = foreign_request.gpu_adapter = gpu_adapter;
+        ref_request.require_gpu = foreign_request.require_gpu = require_gpu;
     } catch (const std::exception &error) {
         return failure("invalid_request", error.what());
     }
@@ -242,6 +248,9 @@ json grab_one(const char *request_json) {
         grab.time = request["time"].get<double>();
         grab.width = request.value("width", 854);
         grab.height = request.value("height", 480);
+        grab.hwaccel = request.value("hwaccel", std::string("auto"));
+        grab.gpu_adapter = request.value("gpuAdapter", std::string());
+        grab.require_gpu = request.value("requireGpu", false);
     } catch (const std::exception &error) {
         return failure("invalid_request", error.what());
     }
@@ -264,6 +273,9 @@ json scene_frames(const char *request_json) {
         scene.keep_aspect = request.value("keepAspect", false);
         scene.with_detail = request.value("withDetail", false);
         scene.dump_dir = request.value("dumpDir", std::string());
+        scene.hwaccel = request.value("hwaccel", std::string("auto"));
+        scene.gpu_adapter = request.value("gpuAdapter", std::string());
+        scene.require_gpu = request.value("requireGpu", false);
     } catch (const std::exception &error) {
         return failure("invalid_request", error.what());
     }
@@ -282,7 +294,13 @@ json scene_frames(const char *request_json) {
         }
         frames.push_back(std::move(item));
     }
-    return {{"schemaVersion", 1}, {"ok", true}, {"duration", result.duration}, {"frames", std::move(frames)}};
+    return {{"schemaVersion", 1},
+            {"ok", true},
+            {"duration", result.duration},
+            {"hwBackend", result.hw_backend},
+            {"hwAdapter", result.hw_adapter},
+            {"hwReason", result.hw_reason},
+            {"frames", std::move(frames)}};
 }
 
 }  // namespace

@@ -4,6 +4,8 @@
 // Replica seek, ts_offset, trim=starti=0 (accurate_seek) e o grafo scale+pad+format PNG.
 
 #include "ffmpeg_util.hpp"
+#include "hw/hw_policy.hpp"
+#include "hw/video_decoder.hpp"
 #include "visual.hpp"
 
 #include <cmath>
@@ -61,18 +63,21 @@ private:
         status = avformat_find_stream_info(input_.get(), nullptr);
         if (status < 0) return fail("Cannot probe media: " + av_message(status));
 
-        const AVCodec *decoder = nullptr;
-        const int index = av_find_best_stream(input_.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
+        const int index = av_find_best_stream(input_.get(), AVMEDIA_TYPE_VIDEO, -1, -1, nullptr, 0);
         if (index < 0) return fail("No video stream found");
         stream_ = input_->streams[index];
-        decoder_.reset(avcodec_alloc_context3(decoder));
-        if (!decoder_) return fail("Cannot allocate decoder");
-        status = avcodec_parameters_to_context(decoder_.get(), stream_->codecpar);
-        if (status < 0) return fail("Cannot configure decoder: " + av_message(status));
-        decoder_->pkt_timebase = stream_->time_base;
-        decoder_->thread_count = 0;
-        status = avcodec_open2(decoder_.get(), decoder, nullptr);
-        if (status < 0) return fail("Cannot open decoder: " + av_message(status));
+        audioswitch::hw::HwOptions prefs = audioswitch::hw::global_prefs();
+        if (!request_.hwaccel.empty() && request_.hwaccel != "inherit") prefs.mode = request_.hwaccel;
+        if (!request_.gpu_adapter.empty()) prefs.adapter_key = request_.gpu_adapter;
+        prefs.require_gpu = request_.require_gpu;
+        const auto decision = audioswitch::hw::decide_for_stream(stream_, prefs, request_.seek_interval);
+        audioswitch::hw::DecodeOptions decode;
+        decode.backend = decision.backend;
+        decode.adapter_key = decision.adapter_key;
+        decode.require_gpu = request_.require_gpu;
+        decode.skip_sentinel = true;
+        std::string decode_error;
+        if (!video_.open(stream_, decode, decode_error)) return fail(decode_error);
 
         png_ = avcodec_find_encoder(AV_CODEC_ID_PNG);
         if (!png_) return fail("PNG encoder is not available in this FFmpeg build");
@@ -110,7 +115,7 @@ private:
             // O CLI avisa e segue; aqui o seek falho deixaria o demuxer no find_stream_info.
             return fail("Cannot seek: " + av_message(status));
         }
-        avcodec_flush_buffers(decoder_.get());
+        video_.flush();
         ts_offset_ = -timestamp;  // copy_ts desligado: ts_offset = - (ss + start_time)
         return true;
     }
@@ -148,11 +153,11 @@ private:
     }
 
     bool decode(AVPacket *packet) {
-        int status = avcodec_send_packet(decoder_.get(), packet);
+        int status = video_.send(packet);
         if (status < 0 && status != AVERROR_EOF) return fail("Decode failed: " + av_message(status));
         FramePtr frame(av_frame_alloc());
         for (;;) {
-            status = avcodec_receive_frame(decoder_.get(), frame.get());
+            status = video_.receive(frame.get());
             if (status == AVERROR(EAGAIN) || status == AVERROR_EOF) return true;
             if (status < 0) return fail("Decode failed: " + av_message(status));
             if (frame->pts == AV_NOPTS_VALUE && frame->best_effort_timestamp != AV_NOPTS_VALUE) {
@@ -216,7 +221,7 @@ private:
     const GrabRequest &request_;
     GrabResult *result_ = nullptr;
     FormatPtr input_;
-    CodecPtr decoder_;
+    audioswitch::hw::VideoDecoder video_;
     GraphPtr graph_;
     AVStream *stream_ = nullptr;
     AVFilterContext *source_ = nullptr;

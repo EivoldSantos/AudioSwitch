@@ -15,6 +15,8 @@
 #include "tracks.hpp"
 #include "visual.hpp"
 #include "wav.hpp"
+#include "hw/hw_policy.hpp"
+#include "hw/hw_types.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -294,6 +296,13 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     ref_request.path = config.ref;
     foreign_request.path = config.foreign;
     ref_request.threshold = foreign_request.threshold = config.scene_threshold;
+    std::string hw_mode = config.hwaccel;
+    if (hw_mode.empty() || hw_mode == "inherit") hw_mode = audioswitch::hw::global_prefs().mode;
+    if (hw_mode.empty()) hw_mode = "auto";
+    ref_request.hwaccel = foreign_request.hwaccel = hw_mode;
+    ref_request.gpu_adapter = foreign_request.gpu_adapter =
+        config.gpu_adapter.empty() ? audioswitch::hw::global_prefs().adapter_key : config.gpu_adapter;
+    ref_request.require_gpu = foreign_request.require_gpu = config.require_gpu;
     options.match_threshold = config.match_threshold;
     options.similarity_threshold = config.similarity_threshold;
     options.precise = config.precise;
@@ -318,7 +327,11 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     if (matched.error == "cancelled") return failure("cancelled", "Cancelled");
     stats = {{"refFrames", matched.stats.ref_frames},
              {"foreignFrames", matched.stats.foreign_frames},
-             {"afterTemporal", matched.stats.after_temporal}};
+             {"afterTemporal", matched.stats.after_temporal},
+             {"hw",
+              {{"ref", {{"backend", ref.hw_backend}, {"adapter", ref.hw_adapter}, {"reason", ref.hw_reason}}},
+               {"foreign",
+                {{"backend", foreign.hw_backend}, {"adapter", foreign.hw_adapter}, {"reason", foreign.hw_reason}}}}}};
     json anchors = json::array();
     auto push = [&](double ref_t, double foreign_t, const std::string &origin, const std::string &rf,
                     const std::string &ff, double score) {
@@ -662,6 +675,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
                 return fail(code.c_str(), found["error"]["message"].get<std::string>(), "matching");
             }
             anchors = found["anchors"];
+            if (stats.contains("hw")) checkpoint["hw"] = stats["hw"];
             std::string cache_error;
             if (config.use_cache && !cache::save_anchors(config, cache_key, anchors, cache_error)) {
                 warnings.push_back({{"code", "cache_write_failed"}, {"message", cache_error}});

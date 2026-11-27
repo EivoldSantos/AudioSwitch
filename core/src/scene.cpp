@@ -5,6 +5,10 @@
 
 #include "visual.hpp"
 
+#include "hw/hw_policy.hpp"
+#include "hw/video_decoder.hpp"
+#include "log_json.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -128,14 +132,28 @@ private:
         const int index = av_find_best_stream(input_.get(), AVMEDIA_TYPE_VIDEO, -1, -1, &decoder, 0);
         if (index < 0) return fail("No video stream found");
         stream_ = input_->streams[index];
-        decoder_.reset(avcodec_alloc_context3(decoder));
-        if (!decoder_) return fail("Cannot allocate decoder");
-        status = avcodec_parameters_to_context(decoder_.get(), stream_->codecpar);
-        if (status < 0) return fail("Cannot configure decoder: " + av_message(status));
-        decoder_->pkt_timebase = stream_->time_base;
-        decoder_->thread_count = 0;
-        status = avcodec_open2(decoder_.get(), decoder, nullptr);
-        if (status < 0) return fail("Cannot open decoder: " + av_message(status));
+        audioswitch::hw::HwOptions prefs = audioswitch::hw::global_prefs();
+        if (!request_.hwaccel.empty() && request_.hwaccel != "inherit") prefs.mode = request_.hwaccel;
+        if (!request_.gpu_adapter.empty()) prefs.adapter_key = request_.gpu_adapter;
+        prefs.require_gpu = request_.require_gpu;
+        const auto decision = audioswitch::hw::decide_for_stream(stream_, prefs, 0);
+        audioswitch::hw::DecodeOptions decode;
+        decode.backend = decision.backend;
+        decode.adapter_key = decision.adapter_key;
+        decode.require_gpu = request_.require_gpu;
+        std::string decode_error;
+        if (!video_.open(stream_, decode, decode_error)) return fail(decode_error);
+        const auto report = video_.report();
+        result_->hw_backend = audioswitch::hw::backend_name(report.backend);
+        result_->hw_adapter = report.adapter_name.empty() ? report.adapter_key : report.adapter_name;
+        result_->hw_reason = report.reason.empty() ? decision.reason : report.reason;
+        audioswitch::diag::emit(audioswitch::diag::Level::Info, "hw", "backend_selected",
+                                std::string("Analisando cenas · ") +
+                                    (report.backend == audioswitch::hw::Backend::D3D11va ? "GPU" : "CPU"),
+                                {{"stage", "scenes"},
+                                 {"backend", result_->hw_backend},
+                                 {"adapter", result_->hw_adapter},
+                                 {"reason", result_->hw_reason}});
 
         png_ = avcodec_find_encoder(AV_CODEC_ID_PNG);
         if (!png_) return fail("PNG encoder is not available in this FFmpeg build");
@@ -356,11 +374,11 @@ private:
     }
 
     bool decode(AVPacket *packet) {
-        int status = avcodec_send_packet(decoder_.get(), packet);
+        int status = video_.send(packet);
         if (status < 0 && status != AVERROR_EOF) return fail("Decode failed: " + av_message(status));
         FramePtr frame(av_frame_alloc());
         for (;;) {
-            status = avcodec_receive_frame(decoder_.get(), frame.get());
+            status = video_.receive(frame.get());
             if (status == AVERROR(EAGAIN) || status == AVERROR_EOF) return true;
             if (status < 0) return fail("Decode failed: " + av_message(status));
             if (frame->best_effort_timestamp != AV_NOPTS_VALUE) {
@@ -405,7 +423,7 @@ private:
     const ProgressFn &progress_;
     SceneResult *result_ = nullptr;
     std::unique_ptr<AVFormatContext, FormatDeleter> input_;
-    std::unique_ptr<AVCodecContext, CodecDeleter> decoder_;
+    audioswitch::hw::VideoDecoder video_;
     std::unique_ptr<AVCodecContext, CodecDeleter> encoder_;
     std::unique_ptr<AVFilterGraph, GraphDeleter> graph_;
     AVStream *stream_ = nullptr;
