@@ -1,0 +1,68 @@
+{
+  "product": {
+    "name": "AudioSwitch",
+    "license": "GPL-2.0-or-later",
+    "version": "0.1.0"
+  },
+  "vendored": [
+    {
+      "name": "FFmpeg",
+      "license": "LGPL-2.1-or-later",
+      "revision": "17de9f85972c89b5dd81378bea7b80b67b3af7f0",
+      "inBinary": true
+    },
+    {
+      "name": "OpenCV 5.1.0",
+      "license": "Apache-2.0",
+      "revision": "e4f78fbcf1a773fbed69e14500e8b734963eb585",
+      "inBinary": true
+    },
+    {
+      "name": "zlib-ng 2.3.3",
+      "license": "zlib",
+      "revision": "12731092979c6d07f42da27da673a9f6c7b13586",
+      "inBinary": true
+    },
+    {
+      "name": "SQLite 3.51.0",
+      "license": "public domain",
+      "revision": "3.51.0",
+      "inBinary": true
+    },
+    {
+      "name": "nlohmann/json",
+      "license": "MIT",
+      "revision": "via MKVToolNix tree",
+      "inBinary": true
+    },
+    {
+      "name": "MKVToolNix",
+      "license": "GPL-2.0",
+      "revision": "749dea4c263627af8a9768d8af2a7d5718983c54",
+      "inBinary": false
+    },
+    {
+      "name": "libEBML",
+      "license": "LGPL-2.1",
+      "revision": "3c0b5b827f237fc6a816b0dace2f56d746f502ff",
+      "inBinary": false
+    },
+    {
+      "name": "libMatroska",
+      "license": "LGPL-2.1",
+      "revision": "05422799359d13347352c51e937c4aa96a78bc9c",
+      "inBinary": false
+    },
+    {
+      "name": "fmt",
+      "license": "MIT",
+      "revision": "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f",
+      "inBinary": false
+    }
+  ],
+  "runtime": [
+    { "name": "Tauri 2", "license": "MIT / Apache-2.0" },
+    { "name": "React 19", "license": "MIT" },
+    { "name": "WebView2", "license": "Microsoft software license" }
+  ]
+}

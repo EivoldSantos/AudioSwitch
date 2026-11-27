@@ -1,0 +1,22 @@
+Corresponding source for AudioSwitch 0.1.0
+==========================================
+
+AudioSwitch is GPL-2.0-or-later. The corresponding source is this
+monorepo at the git revision that produced the binary (tag or commit
+recorded in SHA256SUMS.txt of the same release).
+
+What you need to rebuild the Windows x64 binaries:
+
+  1. This source tree (including native/FFmpeg, native/opencv,
+     native/zlib-ng, native/sqlite and the nlohmann/json headers).
+  2. The toolchain and steps in docs/BUILD.md.
+  3. Cargo.lock and apps/desktop/package-lock.json (already in the tree).
+
+MKVToolNix (libEBML, libMatroska, fmt, Qt mkvmerge) is vendored for
+reference and characterization. The distributed binaries do not link
+mkvmerge; Matroska muxing uses FFmpeg libavformat.
+
+Offer of source: if you received only binaries, you are entitled to
+the corresponding source for at least three years. Contact the
+distributor named in the release notes, or clone the same revision
+from the project's public repository.
