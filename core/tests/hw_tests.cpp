@@ -27,7 +27,10 @@ using audioswitch::hw::PackedView;
 using audioswitch::hw::PlanarView;
 using audioswitch::hw::RuntimeState;
 using audioswitch::hw::StreamSpec;
+using audioswitch::hw::decode_lookahead_for;
 using audioswitch::hw::decide;
+using audioswitch::hw::default_sessions;
+using audioswitch::hw::extra_hw_frames_for;
 using audioswitch::hw::nv12_to_yuv420;
 using audioswitch::hw::p010_to_yuv420p10;
 using audioswitch::hw::y210_to_yuv422p10;
@@ -185,11 +188,31 @@ static void test_policy() {
     CHECK(decide(hevc, force_gpu, bad, plugged).backend == Backend::Cpu);
 }
 
+static void test_memory_budget() {
+    CHECK(extra_hw_frames_for(1920, 1080, 8, 3072, "light") == 4);
+    CHECK(extra_hw_frames_for(1920, 1080, 8, 3072, "") == 4);
+    const int balanced = extra_hw_frames_for(1920, 1080, 8, 3072, "balanced");
+    CHECK(balanced >= 8 && balanced <= 48);
+    const int maximum = extra_hw_frames_for(1920, 1080, 8, 3072, "max");
+    CHECK(maximum >= 8 && maximum <= 192);
+    CHECK(maximum > balanced);
+    CHECK(decode_lookahead_for("light") == 0);
+    CHECK(decode_lookahead_for("balanced") == 12);
+    CHECK(decode_lookahead_for("max") == 32);
+    AdapterInfo nvidia = fake_nvidia().info;
+    HwOptions light;
+    light.memory_budget = "light";
+    HwOptions max_budget;
+    max_budget.memory_budget = "max";
+    CHECK(default_sessions(nvidia, max_budget) == default_sessions(nvidia, light) * 2);
+}
+
 int main() {
     test_nv12();
     test_p010();
     test_y410();
     test_policy();
+    test_memory_budget();
     if (failures) {
         std::printf("%d verificacao(oes) falharam\n", failures);
         return 1;

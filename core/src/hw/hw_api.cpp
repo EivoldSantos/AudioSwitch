@@ -44,6 +44,10 @@ HwOptions prefs_from_json(const json &value) {
     if (value.contains("requireGpu") && value["requireGpu"].is_boolean()) {
         options.require_gpu = value["requireGpu"].get<bool>();
     }
+    if (value.contains("memoryBudget") && value["memoryBudget"].is_string()) {
+        const auto budget = value["memoryBudget"].get<std::string>();
+        if (budget == "max" || budget == "balanced" || budget == "light") options.memory_budget = budget;
+    }
     return options;
 }
 

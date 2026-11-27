@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "hw/hw_policy.hpp"
 #include "json_util.hpp"
 #include "visual.hpp"
 
@@ -300,6 +301,7 @@ json scene_frames(const char *request_json) {
             {"hwBackend", result.hw_backend},
             {"hwAdapter", result.hw_adapter},
             {"hwReason", result.hw_reason},
+            {"memoryBudget", audioswitch::hw::global_prefs().memory_budget},
             {"frames", std::move(frames)}};
 }
 

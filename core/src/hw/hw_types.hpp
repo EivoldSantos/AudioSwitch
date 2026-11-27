@@ -90,6 +90,7 @@ struct HwOptions {
     bool gpu_compare = false;
     bool require_gpu = false;
     int cpu_logical = 0;
+    std::string memory_budget = "light";  // light | balanced | max
 };
 
 struct Decision {
@@ -109,6 +110,7 @@ struct DecodeReport {
     double decode_ms = 0;
     int fallbacks = 0;
     std::string sw_format;
+    int extra_hw_frames = 0;
 };
 
 struct SessionCaps {

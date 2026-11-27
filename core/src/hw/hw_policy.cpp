@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <mutex>
 
 namespace audioswitch::hw {
@@ -66,7 +67,30 @@ std::string codec_family(const std::string &codec) {
 
 int default_sessions(const AdapterInfo &info, const HwOptions &options) {
     if (options.sessions_per_adapter > 0) return options.sessions_per_adapter;
-    return info.integrated ? 1 : 2;
+    const int base = info.integrated ? 1 : 2;
+    if (options.memory_budget == "max") return std::min(8, base * 2);
+    return base;
+}
+
+int extra_hw_frames_for(int width, int height, int bit_depth, int dedicated_mib, const std::string &budget) {
+    if (budget.empty() || budget == "light") return 4;
+    const int aligned_w = std::max(16, (width + 15) & ~15);
+    const int aligned_h = std::max(16, (height + 15) & ~15);
+    const int sample = bit_depth > 8 ? 2 : 1;
+    const int bytes = std::max(1, aligned_w * aligned_h * 3 / 2 * sample);
+    const double frac = budget == "max" ? 0.70 : 0.45;
+    const int cap = budget == "max" ? 192 : 48;
+    const int64_t target = static_cast<int64_t>(std::max(256, dedicated_mib)) * 1024 * 1024 * frac;
+    int extra = static_cast<int>(target / bytes) - 16;
+    if (extra < 8) extra = 8;
+    if (extra > cap) extra = cap;
+    return extra;
+}
+
+int decode_lookahead_for(const std::string &budget) {
+    if (budget == "max") return 32;
+    if (budget == "balanced") return 12;
+    return 0;
 }
 
 bool combination_allowed(const AdapterCaps &adapter, const StreamSpec &spec, std::string &reason) {

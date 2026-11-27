@@ -10,10 +10,15 @@
 #include "log_json.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -153,7 +158,9 @@ private:
                                 {{"stage", "scenes"},
                                  {"backend", result_->hw_backend},
                                  {"adapter", result_->hw_adapter},
-                                 {"reason", result_->hw_reason}});
+                                 {"reason", result_->hw_reason},
+                                 {"extraHwFrames", report.extra_hw_frames},
+                                 {"memoryBudget", audioswitch::hw::global_prefs().memory_budget}});
 
         png_ = avcodec_find_encoder(AV_CODEC_ID_PNG);
         if (!png_) return fail("PNG encoder is not available in this FFmpeg build");
@@ -392,7 +399,13 @@ private:
         }
     }
 
-    bool read_all() {
+    bool finish_stream() {
+        if (graph_ && !drain_after_flush()) return false;
+        if (progress_) progress_(1.0);
+        return true;
+    }
+
+    bool read_all_serial() {
         PacketPtr packet(av_packet_alloc());
         const double total = result_->duration > 0 ? result_->duration : 0.0;
         for (;;) {
@@ -414,9 +427,122 @@ private:
             }
         }
         if (!decode(nullptr)) return false;
-        if (graph_ && !drain_after_flush()) return false;
-        if (progress_) progress_(1.0);
-        return true;
+        return finish_stream();
+    }
+
+    bool read_all_ahead(int lookahead) {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::deque<FramePtr> ready;
+        std::atomic<bool> stop{false};
+        std::atomic<bool> producer_done{false};
+        std::atomic<double> fraction{0.0};
+        std::string producer_error;
+
+        auto decode_packet = [&](AVPacket *packet) -> bool {
+            int status = video_.send(packet);
+            if (status < 0 && status != AVERROR_EOF) {
+                producer_error = "Decode failed: " + av_message(status);
+                return false;
+            }
+            FramePtr frame(av_frame_alloc());
+            for (;;) {
+                status = video_.receive(frame.get());
+                if (status == AVERROR(EAGAIN) || status == AVERROR_EOF) return true;
+                if (status < 0) {
+                    producer_error = "Decode failed: " + av_message(status);
+                    return false;
+                }
+                if (frame->best_effort_timestamp != AV_NOPTS_VALUE) {
+                    frame->pts = frame->best_effort_timestamp + offset_;
+                } else {
+                    frame->pts = AV_NOPTS_VALUE;
+                }
+                if (frame->pts == AV_NOPTS_VALUE) {
+                    av_frame_unref(frame.get());
+                    continue;
+                }
+                FramePtr held(av_frame_alloc());
+                av_frame_move_ref(held.get(), frame.get());
+                {
+                    std::unique_lock<std::mutex> lock(mu);
+                    cv.wait(lock, [&] { return stop.load() || static_cast<int>(ready.size()) < lookahead; });
+                    if (stop) return false;
+                    ready.push_back(std::move(held));
+                }
+                cv.notify_all();
+            }
+        };
+
+        std::thread producer([&] {
+            PacketPtr packet(av_packet_alloc());
+            const double total = result_->duration > 0 ? result_->duration : 0.0;
+            for (;;) {
+                if (stop) break;
+                const int status = av_read_frame(input_.get(), packet.get());
+                if (status == AVERROR_EOF) break;
+                if (status < 0) {
+                    producer_error = "Read failed: " + av_message(status);
+                    break;
+                }
+                if (packet->stream_index == stream_->index) {
+                    if (total > 0 && packet->pts != AV_NOPTS_VALUE) {
+                        const double position = static_cast<double>(packet->pts) * av_q2d(stream_->time_base);
+                        fraction.store(std::min(1.0, std::max(0.0, position / total)));
+                    }
+                    const bool ok = decode_packet(packet.get());
+                    av_packet_unref(packet.get());
+                    if (!ok) break;
+                } else {
+                    av_packet_unref(packet.get());
+                }
+            }
+            if (producer_error.empty() && !stop) decode_packet(nullptr);
+            producer_done = true;
+            cv.notify_all();
+        });
+
+        bool ok = true;
+        for (;;) {
+            FramePtr frame;
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv.wait(lock, [&] { return stop.load() || !ready.empty() || producer_done.load(); });
+                if (ready.empty()) {
+                    if (producer_done) break;
+                    continue;
+                }
+                frame = std::move(ready.front());
+                ready.pop_front();
+            }
+            cv.notify_all();
+            if (progress_ && !progress_(fraction.load())) {
+                ok = fail("cancelled");
+                stop = true;
+                cv.notify_all();
+                break;
+            }
+            if (!push(frame.get())) {
+                ok = false;
+                stop = true;
+                cv.notify_all();
+                break;
+            }
+        }
+        stop = true;
+        cv.notify_all();
+        producer.join();
+        if (!ok) return false;
+        if (!producer_error.empty()) return fail(producer_error);
+        return finish_stream();
+    }
+
+    bool read_all() {
+        const int lookahead = video_.report().backend == audioswitch::hw::Backend::D3D11va
+                                  ? audioswitch::hw::decode_lookahead_for(audioswitch::hw::global_prefs().memory_budget)
+                                  : 0;
+        if (lookahead > 0) return read_all_ahead(lookahead);
+        return read_all_serial();
     }
 
     const SceneRequest &request_;

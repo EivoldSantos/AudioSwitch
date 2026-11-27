@@ -61,7 +61,7 @@ enum AVPixelFormat get_hw_format(AVCodecContext *ctx, const enum AVPixelFormat *
 }
 
 int open_codec(CodecPtr &ctx, const AVCodec *codec, const AVCodecParameters *par, AVRational time_base, int threads,
-               AVBufferRef *hw_frames, std::string &error) {
+               AVBufferRef *hw_frames, int extra_hw_frames, std::string &error) {
     ctx.reset(avcodec_alloc_context3(codec));
     if (!ctx) {
         error = "Cannot allocate decoder";
@@ -77,7 +77,7 @@ int open_codec(CodecPtr &ctx, const AVCodec *codec, const AVCodecParameters *par
     if (hw_frames) {
         ctx->hw_device_ctx = av_buffer_ref(hw_frames);
         ctx->get_format = get_hw_format;
-        ctx->extra_hw_frames = 4;
+        ctx->extra_hw_frames = extra_hw_frames > 0 ? extra_hw_frames : 4;
         ctx->thread_count = 1;
     }
     status = avcodec_open2(ctx.get(), codec, nullptr);
@@ -254,7 +254,7 @@ bool VideoDecoder::open(AVStream *stream, const DecodeOptions &options, std::str
 
     auto open_cpu = [&]() -> bool {
         std::string local;
-        if (open_codec(impl_->cpu, impl_->codec, impl_->par, impl_->time_base, options.cpu_threads, nullptr, local) < 0) {
+        if (open_codec(impl_->cpu, impl_->codec, impl_->par, impl_->time_base, options.cpu_threads, nullptr, 0, local) < 0) {
             error = local;
             return false;
         }
@@ -316,8 +316,23 @@ bool VideoDecoder::open(AVStream *stream, const DecodeOptions &options, std::str
         error.clear();
         return open_cpu();
     }
+    const int requested = extra_hw_frames_for(impl_->par->width, impl_->par->height, bit_depth_of(impl_->par),
+                                              info.dedicated_mib, global_prefs().memory_budget);
     std::string local;
-    if (open_codec(impl_->gpu, impl_->codec, impl_->par, impl_->time_base, 1, impl_->hw_device, local) < 0) {
+    int extra = requested;
+    auto try_gpu = [&](int extra_frames) {
+        return open_codec(impl_->gpu, impl_->codec, impl_->par, impl_->time_base, 1, impl_->hw_device, extra_frames,
+                          local) >= 0;
+    };
+    if (!try_gpu(extra) && extra > 32) {
+        extra = 32;
+        try_gpu(extra);
+    }
+    if (!impl_->gpu && extra > 4) {
+        extra = 4;
+        try_gpu(extra);
+    }
+    if (!impl_->gpu) {
         av_buffer_unref(&impl_->hw_device);
         release_session(info.key);
         impl_->session_held = false;
@@ -329,8 +344,9 @@ bool VideoDecoder::open(AVStream *stream, const DecodeOptions &options, std::str
         }
         return open_cpu();
     }
+    report_.extra_hw_frames = extra;
     if (impl_->sentinel_left > 0) {
-        if (open_codec(impl_->cpu, impl_->codec, impl_->par, impl_->time_base, options.cpu_threads, nullptr, local) < 0) {
+        if (open_codec(impl_->cpu, impl_->codec, impl_->par, impl_->time_base, options.cpu_threads, nullptr, 0, local) < 0) {
             impl_->cpu.reset();
             impl_->sentinel_left = 0;
         }
@@ -367,7 +383,7 @@ int VideoDecoder::receive(AVFrame *out) {
             impl_->gpu.reset();
             if (!impl_->cpu) {
                 std::string error;
-                open_codec(impl_->cpu, impl_->codec, impl_->par, impl_->time_base, 0, nullptr, error);
+                open_codec(impl_->cpu, impl_->codec, impl_->par, impl_->time_base, 0, nullptr, 0, error);
             }
             report_.backend = Backend::Cpu;
             report_.reason = impl_->reason;

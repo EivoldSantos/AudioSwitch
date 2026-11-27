@@ -22,6 +22,8 @@ Decision decide(const StreamSpec &spec, const HwOptions &options, const CapsSnap
                 const RuntimeState &runtime);
 
 int default_sessions(const AdapterInfo &info, const HwOptions &options);
+int extra_hw_frames_for(int width, int height, int bit_depth, int dedicated_mib, const std::string &budget);
+int decode_lookahead_for(const std::string &budget);
 std::string pick_adapter(const StreamSpec &spec, const HwOptions &options, const CapsSnapshot &caps,
                          const RuntimeState &runtime, std::string &reason);
 bool combination_allowed(const AdapterCaps &adapter, const StreamSpec &spec, std::string &reason);

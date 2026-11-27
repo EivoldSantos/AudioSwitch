@@ -379,7 +379,8 @@ json hw_info_json(bool redetect) {
               {"sessionsPerAdapter", global_prefs().sessions_per_adapter},
               {"preview", global_prefs().preview},
               {"fastAnalysis", global_prefs().fast_analysis},
-              {"gpuCompare", global_prefs().gpu_compare}}}};
+              {"gpuCompare", global_prefs().gpu_compare},
+              {"memoryBudget", global_prefs().memory_budget}}}};
 }
 
 json reenable(const json &combination) {
