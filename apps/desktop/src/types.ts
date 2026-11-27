@@ -119,6 +119,8 @@ export type LogLevel = "DEBUG" | "INFO" | "WARNING" | "ERROR" | "CRITICAL";
 
 export type GpuMode = "auto" | "cpu" | "gpu";
 
+export type GpuMemoryBudget = "light" | "balanced" | "max";
+
 export type GpuPrefs = {
   mode: GpuMode;
   adapter: string | null;
@@ -127,6 +129,7 @@ export type GpuPrefs = {
   preview: boolean;
   fastAnalysis: boolean;
   gpuCompare: boolean;
+  memoryBudget: GpuMemoryBudget;
 };
 
 export type Prefs = {
@@ -295,6 +298,7 @@ export const defaultPrefs = (): Prefs => ({
     preview: true,
     fastAnalysis: false,
     gpuCompare: false,
+    memoryBudget: "light",
   },
 });
 

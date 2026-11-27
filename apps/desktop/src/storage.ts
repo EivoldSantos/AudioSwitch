@@ -122,7 +122,11 @@ export function saveMode(mode: Mode): void {
 export function loadPrefs(): Prefs {
   const stored = read<Partial<Prefs>>(keys.prefs, {});
   const defaults = defaultPrefs();
-  return { ...defaults, ...stored, gpu: { ...defaults.gpu, ...(stored.gpu ?? {}) } };
+  const gpu = { ...defaults.gpu, ...(stored.gpu ?? {}) };
+  if (gpu.memoryBudget !== "light" && gpu.memoryBudget !== "balanced" && gpu.memoryBudget !== "max") {
+    gpu.memoryBudget = "light";
+  }
+  return { ...defaults, ...stored, gpu };
 }
 
 export function savePrefs(prefs: Prefs): void {

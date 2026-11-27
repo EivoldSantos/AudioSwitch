@@ -146,6 +146,22 @@ export function Settings() {
           <option value="gpu">{copy.settings.gpuGpu}</option>
         </select>
       </Field>
+      <div className="field">
+        <span>{copy.settings.gpuMemory}</span>
+        <div className="actions" role="group" aria-label={copy.settings.gpuMemory}>
+          {(["light", "balanced", "max"] as const).map((level) => (
+            <button
+              key={level}
+              type="button"
+              aria-pressed={(app.prefs.gpu.memoryBudget ?? "light") === level}
+              onClick={() => app.setPrefs({ ...app.prefs, gpu: { ...app.prefs.gpu, memoryBudget: level } })}
+            >
+              {level === "light" ? copy.settings.gpuMemoryLight : level === "balanced" ? copy.settings.gpuMemoryBalanced : copy.settings.gpuMemoryMax}
+            </button>
+          ))}
+        </div>
+        <small>{copy.settings.gpuMemoryHint}</small>
+      </div>
       <button type="button" aria-expanded={advanced} onClick={() => setAdvanced((value) => !value)}>{copy.settings.gpuAdvanced}</button>
       {advanced && <>
         <Field label={copy.settings.gpuAdapter}>
