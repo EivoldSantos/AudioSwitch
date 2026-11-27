@@ -55,6 +55,25 @@ using audioswitch::visual::ffutil::PacketPtr;
 using audioswitch::visual::ffutil::read_frame;
 
 std::mutex g_mux_lock;
+std::string g_mux_av_errors;
+
+void mux_log_callback(void *ptr, int level, const char *fmt, va_list vl) {
+    av_log_default_callback(ptr, level, fmt, vl);
+    if (level > AV_LOG_ERROR) return;
+    char line[1024];
+    int print_prefix = 1;
+    av_log_format_line(ptr, level, fmt, vl, line, sizeof(line), &print_prefix);
+    g_mux_av_errors.append(line);
+}
+
+struct MuxLogGuard {
+    MuxLogGuard() {
+        g_mux_av_errors.clear();
+        av_log_set_callback(mux_log_callback);
+        av_log_set_level(AV_LOG_ERROR);
+    }
+    ~MuxLogGuard() { av_log_set_callback(av_log_default_callback); }
+};
 
 struct OutputDeleter {
     void operator()(AVFormatContext *c) const {
@@ -547,6 +566,29 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
     return true;
 }
 
+bool stream_fits_muxer(const AVOutputFormat *ofmt, const AVCodecParameters *codec, std::string &reason) {
+    if (!codec) {
+        reason = "missing";
+        return false;
+    }
+    if (codec->codec_type != AVMEDIA_TYPE_VIDEO && codec->codec_type != AVMEDIA_TYPE_AUDIO &&
+        codec->codec_type != AVMEDIA_TYPE_SUBTITLE && codec->codec_type != AVMEDIA_TYPE_ATTACHMENT) {
+        reason = codec->codec_type == AVMEDIA_TYPE_DATA ? "data" : "unsupported_type";
+        return false;
+    }
+    if (codec->codec_id == AV_CODEC_ID_NONE) {
+        reason = "unknown_codec";
+        return false;
+    }
+    if (!ofmt) return true;
+    if (avformat_query_codec(ofmt, codec->codec_id, FF_COMPLIANCE_NORMAL) == 0) {
+        const AVCodecDescriptor *desc = avcodec_descriptor_get(codec->codec_id);
+        reason = desc && desc->name ? desc->name : "unsupported_codec";
+        return false;
+    }
+    return true;
+}
+
 bool copy_stream_params(AVStream *from, AVStream *to, bool clean_titles) {
     const int status = avcodec_parameters_copy(to->codecpar, from->codecpar);
     if (status < 0) return false;
@@ -639,6 +681,11 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
                 preservation.push_back("attachment_dropped:" + std::to_string(i));
                 continue;
             }
+            std::string skip_reason;
+            if (!stream_fits_muxer(output->oformat, in_stream->codecpar, skip_reason)) {
+                preservation.push_back("stream_dropped:" + std::to_string(static_cast<int>(i)) + ":" + skip_reason);
+                continue;
+            }
             AVStream *out_stream = avformat_new_stream(output.get(), nullptr);
             if (!out_stream || !copy_stream_params(in_stream, out_stream, clean_titles)) {
                 error = "Cannot copy stream parameters";
@@ -662,9 +709,11 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
             return false;
         }
     }
+    MuxLogGuard header_logs;
     status = avformat_write_header(output.get(), nullptr);
     if (status < 0) {
         error = "Mux header failed: " + av_message(status);
+        if (!g_mux_av_errors.empty()) error.append(" | ").append(g_mux_av_errors);
         return false;
     }
 
