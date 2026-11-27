@@ -5,6 +5,7 @@ import { t } from "../i18n";
 import { useApp } from "../state";
 import { fileName, formatTimecode, stageProgress, type Anchor, type Envelope, type JobStatus, type Segment } from "../types";
 import { previewToRef, refToPreview, referenceSpan, type PreviewClip } from "../preview-map";
+import { languageLabel, trackTitle } from "../track-selection";
 import { Field } from "../widgets";
 
 type PreviewOk = Envelope & { output?: string; duration?: number; audioLanguage?: string; audioCodec?: string };
@@ -220,8 +221,16 @@ export function Diagnostics() {
     const role = track.role === "foreign" ? copy.diagnostics.foreignAudio
       : track.role === "output" ? copy.diagnostics.outputAudio
       : copy.diagnostics.refAudio;
-    const lang = track.language || copy.common.empty;
-    const extra = [track.codec, track.title].filter(Boolean).join(" · ");
+    const stream = {
+      index: track.streamIndex,
+      type: "audio",
+      codec: track.codec ?? "",
+      language: track.language ?? null,
+      title: track.title ?? null,
+    };
+    const lang = languageLabel(stream, app.locale ?? "pt", copy.wizard.unnamedLang);
+    const name = trackTitle(stream, copy.wizard.unnamedTitle);
+    const extra = [track.codec, name !== copy.wizard.unnamedTitle ? name : ""].filter(Boolean).join(" · ");
     return extra ? `${role} · ${lang} · ${extra}` : `${role} · ${lang}`;
   }
 

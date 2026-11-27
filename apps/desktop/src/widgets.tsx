@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { t } from "./i18n";
 import type { Copy } from "./i18n";
-import type { Locale, ProbeOk, Stream } from "./types";
+import type { Locale, ProbeOk, ProbeResult, SelectedTrack, Stream, TrackRole } from "./types";
+import { audioStreams, hasTrack, languageCode, languageLabel, trackTitle } from "./track-selection";
 import { wipePhraseMatches } from "./wipe-phrase";
 
 export function Kebab({
@@ -177,17 +178,85 @@ export function DropZone({
 }
 
 export function ProbeTable({ result, locale, copy }: { result: ProbeOk; locale: Locale; copy: Copy }) {
+  return <>
+    <ProbeMeta result={result} locale={locale} copy={copy} />
+    <StreamTable streams={result.streams} copy={copy} />
+  </>;
+}
+
+export function ProbeMeta({ result, locale, copy }: { result: ProbeOk; locale: Locale; copy: Copy }) {
   const duration = result.durationSeconds === null
     ? copy.common.empty
     : `${new Intl.NumberFormat(locale === "pt" ? "pt-BR" : "en", { maximumFractionDigits: 2 }).format(result.durationSeconds)} s`;
-  return <>
-    <dl>
-      <div><dt>{copy.wizard.format}</dt><dd>{result.format}</dd></div>
-      <div><dt>{copy.wizard.duration}</dt><dd>{duration}</dd></div>
-      <div><dt>{copy.wizard.chapters}</dt><dd>{result.chapterCount}</dd></div>
-    </dl>
-    <StreamTable streams={result.streams} copy={copy} />
-  </>;
+  const audio = audioStreams(result).length;
+  return <dl className="file-meta">
+    <div><dt>{copy.wizard.format}</dt><dd>{result.format}</dd></div>
+    <div><dt>{copy.wizard.duration}</dt><dd>{duration}</dd></div>
+    <div><dt>{copy.wizard.audioCount}</dt><dd>{audio}</dd></div>
+    {result.chapterCount > 0 && <div><dt>{copy.wizard.chapters}</dt><dd>{result.chapterCount}</dd></div>}
+  </dl>;
+}
+
+export function AudioTrackTable({
+  role,
+  probe,
+  diagnostic,
+  output,
+  locale,
+  copy,
+  onToggle,
+}: {
+  role: TrackRole;
+  probe: ProbeResult | null;
+  diagnostic: SelectedTrack[];
+  output: SelectedTrack[];
+  locale: Locale;
+  copy: Copy;
+  onToggle: (list: "diagnostic" | "output", index: number) => void;
+}) {
+  const streams = audioStreams(probe);
+  if (!probe?.ok) return <p className="muted">{copy.wizard.noProbe}</p>;
+  if (!streams.length) return <p className="muted">{copy.wizard.noAudio}</p>;
+  return <table className="track-table">
+    <thead>
+      <tr>
+        <th>{copy.wizard.index}</th>
+        <th>{copy.wizard.codec}</th>
+        <th>{copy.wizard.lang}</th>
+        <th>{copy.wizard.trackName}</th>
+        <th className="choice">{copy.wizard.diagnostic}</th>
+        <th className="choice">{copy.wizard.finalFile}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {streams.map((stream) => {
+        const lang = languageLabel(stream, locale, copy.wizard.unnamedLang);
+        const code = languageCode(stream);
+        return <tr key={`${role}-${stream.index}`}>
+          <td>{stream.index}</td>
+          <td>{stream.codec.toUpperCase()}</td>
+          <td title={code || undefined}>{lang}</td>
+          <td>{trackTitle(stream, copy.wizard.unnamedTitle)}</td>
+          <td className="choice">
+            <input
+              type="checkbox"
+              aria-label={`${copy.wizard.diagnostic}: ${stream.index}`}
+              checked={hasTrack(diagnostic, role, stream.index)}
+              onChange={() => onToggle("diagnostic", stream.index)}
+            />
+          </td>
+          <td className="choice">
+            <input
+              type="checkbox"
+              aria-label={`${copy.wizard.finalFile}: ${stream.index}`}
+              checked={hasTrack(output, role, stream.index)}
+              onChange={() => onToggle("output", stream.index)}
+            />
+          </td>
+        </tr>;
+      })}
+    </tbody>
+  </table>;
 }
 
 export function StreamTable({ streams, copy }: { streams: Stream[]; copy: Copy }) {

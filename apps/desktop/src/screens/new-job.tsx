@@ -5,10 +5,26 @@ import { t } from "../i18n";
 import { pairEpisodeFiles, type PairPreview } from "../pairing";
 import { useApp } from "../state";
 import { hasAdvancedOptions, isSubtitlePath, isVideoPath, suggestOutput, type JobConfig, type WizardStep } from "../types";
-import { DropZone, Field, Notice, ProbeTable, Steps } from "../widgets";
+import { logEvent } from "../log";
+import {
+  deriveLegacyFields,
+  reconcileTrackSelection,
+  summarizeTracks,
+  toggleTrack,
+  validateTrackSelection,
+} from "../track-selection";
+import { AudioTrackTable, DropZone, Field, Notice, ProbeMeta, Steps } from "../widgets";
 
 const VIDEO = [{ name: "Video", extensions: ["mkv", "mp4", "avi", "mov", "ts", "webm"] }];
 const SUB = [{ name: "Subtitle", extensions: ["srt", "ass", "ssa"] }];
+
+function joinMedia(dir: string, name: string): string {
+  if (!name) return dir;
+  if (!dir) return name;
+  const trimmed = dir.replace(/[\\/]+$/, "");
+  const sep = trimmed.includes("\\") || /^[A-Za-z]:/.test(trimmed) ? "\\" : "/";
+  return `${trimmed}${sep}${name}`;
+}
 
 export function NewJob() {
   const app = useApp();
@@ -17,8 +33,11 @@ export function NewJob() {
   const [batch, setBatch] = useState<PairPreview | null>(null);
   const [collision, setCollision] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [skipPrompt, setSkipPrompt] = useState(false);
   const firstError = useRef<HTMLParagraphElement>(null);
-  const probeGen = useRef(0);
+  const probeGen = useRef({ ref: 0, foreign: 0 });
+  const probes = useRef({ ref: app.probeRef, foreign: app.probeForeign });
+  probes.current = { ref: app.probeRef, foreign: app.probeForeign };
 
   useEffect(() => {
     if (!app.config.output) return;
@@ -38,20 +57,28 @@ export function NewJob() {
   }, [app.config.kind, app.config.refDir, app.config.foreignDir]);
 
   async function inspect(role: "ref" | "foreign", path: string) {
-    const gen = ++probeGen.current;
+    const gen = ++probeGen.current[role];
     app.setBusy(copy.wizard.reading);
     app.clearNotice();
     try {
       const result = await probeMedia(path);
-      if (gen !== probeGen.current) return;
-      if (role === "ref") app.setProbeRef(result);
-      else app.setProbeForeign(result);
+      if (gen !== probeGen.current[role]) return;
+      if (role === "ref") {
+        app.setProbeRef(result);
+        probes.current.ref = result;
+      } else {
+        app.setProbeForeign(result);
+        probes.current.foreign = result;
+      }
       if (!result.ok) app.say({ kind: "error", text: result.error.message });
+      else {
+        app.patch((current) => reconcileTrackSelection(current, probes.current.ref, probes.current.foreign));
+      }
     } catch (error) {
-      if (gen !== probeGen.current) return;
+      if (gen !== probeGen.current[role]) return;
       app.say({ kind: "error", text: String(error) });
     } finally {
-      if (gen === probeGen.current) app.setBusy("");
+      if (gen === probeGen.current[role]) app.setBusy("");
     }
   }
 
@@ -65,8 +92,15 @@ export function NewJob() {
     if (!path) return;
     if (role === "subtitle") app.patch({ subtitle: path });
     else {
-      const extra: Partial<JobConfig> = { [role]: path };
+      const extra: Partial<JobConfig> = {
+        [role]: path,
+        diagnosticTracks: [],
+        outputTracks: [], upmixTracks: [],
+        skipDiagnostic: false,
+      };
       if (role === "ref" && !app.config.output) extra.output = suggestOutput(path);
+      if (role === "ref") app.setProbeRef(null);
+      else app.setProbeForeign(null);
       app.patch(extra);
     }
   }
@@ -82,11 +116,13 @@ export function NewJob() {
     if (subs[0] && (hover.current === "subtitle" || !app.config.subtitle)) app.patch({ subtitle: subs[0] });
     const zone = hover.current;
     if (zone === "ref" && videos[0]) {
-      app.patch({ ref: videos[0], output: app.config.output || suggestOutput(videos[0]) });
+      app.setProbeRef(null);
+      app.patch({ ref: videos[0], output: app.config.output || suggestOutput(videos[0]), diagnosticTracks: [], outputTracks: [], upmixTracks: [], skipDiagnostic: false });
       return;
     }
     if (zone === "foreign" && videos[0]) {
-      app.patch({ foreign: videos[0] });
+      app.setProbeForeign(null);
+      app.patch({ foreign: videos[0], diagnosticTracks: [], outputTracks: [], upmixTracks: [], skipDiagnostic: false });
       return;
     }
     if (videos.length === 1) {
@@ -104,11 +140,24 @@ export function NewJob() {
   });
 
   useEffect(() => {
-    if (app.config.ref) void inspect("ref", app.config.ref);
-  }, [app.config.ref]);
+    if (app.config.kind === "single" && app.config.ref) void inspect("ref", app.config.ref);
+  }, [app.config.kind, app.config.ref]);
   useEffect(() => {
-    if (app.config.foreign) void inspect("foreign", app.config.foreign);
-  }, [app.config.foreign]);
+    if (app.config.kind === "single" && app.config.foreign) void inspect("foreign", app.config.foreign);
+  }, [app.config.kind, app.config.foreign]);
+  useEffect(() => {
+    if (app.config.kind !== "batch") return;
+    const pair = batch?.pairs[0];
+    if (!pair || !app.config.refDir || !app.config.foreignDir) return;
+    void inspect("ref", joinMedia(app.config.refDir, pair.ref));
+    void inspect("foreign", joinMedia(app.config.foreignDir, pair.foreign));
+  }, [app.config.kind, app.config.refDir, app.config.foreignDir, batch?.pairs[0]?.id, batch?.pairs[0]?.ref, batch?.pairs[0]?.foreign]);
+
+  useEffect(() => {
+    const selected = app.config.upmixTracks.filter(({ role, index }) =>
+      app.config.outputTracks.some((track) => track.role === role && track.index === index));
+    if (selected.length !== app.config.upmixTracks.length) app.patch({ upmixTracks: selected });
+  }, [app.config.outputTracks, app.config.upmixTracks]);
 
   const errors: string[] = [];
   if (app.config.kind === "single") {
@@ -122,7 +171,23 @@ export function NewJob() {
     if (batch?.duplicateRef || batch?.duplicateForeign) errors.push(copy.batch.duplicate);
     if (batch && batch.pairs.length === 0 && !batch.duplicateRef && !batch.duplicateForeign) errors.push(copy.batch.none);
   }
-  if (app.step !== "files" && !app.config.foreignLang.trim()) errors.push(copy.wizard.missingLang);
+  const trackCopy = {
+    needOutput: copy.wizard.needOutput,
+    needDiagnostic: copy.wizard.needDiagnostic,
+    missingStream: copy.wizard.missingStream,
+    incompatibleCodec: copy.wizard.incompatibleCodec,
+    roleRef: copy.wizard.roleRef,
+    roleForeign: copy.wizard.roleForeign,
+  };
+  const validationConfig = app.config.kind === "batch"
+    ? { ...app.config, output: app.config.output || `${app.config.outputDir || "out"}\\lote.mkv` }
+    : app.config;
+  const trackIssues = app.step !== "files"
+    ? validateTrackSelection(validationConfig, app.probeRef, app.probeForeign, trackCopy)
+    : [];
+  const blockingIssues = trackIssues.filter((item) => item.code !== "no_diagnostic");
+  if (blockingIssues[0]) errors.push(blockingIssues[0].message);
+  const needsDiagnosticConfirm = trackIssues.some((item) => item.code === "no_diagnostic");
 
   function go(step: WizardStep) {
     app.setStep(step);
@@ -136,22 +201,63 @@ export function NewJob() {
       firstError.current?.focus();
       return;
     }
+    if (app.step === "tracks" && blockingIssues.length) {
+      logEvent("WARNING", "ui", "tracks.invalid", blockingIssues[0].message, {
+        issues: blockingIssues,
+      });
+      app.say({ kind: "error", text: blockingIssues[0].message });
+      firstError.current?.focus();
+      return;
+    }
+    if (app.step === "tracks" && needsDiagnosticConfirm) {
+      setSkipPrompt(true);
+      return;
+    }
     if (index < order.length - 1) app.setStep(order[index + 1]);
   }
 
   async function engineAction(label: string, go: "diagnostics" | "queue", extra?: Partial<JobConfig>) {
     if (errors.length || submitting) {
+      if (blockingIssues[0]) {
+        logEvent("WARNING", "ui", "tracks.invalid", blockingIssues[0].message, { issues: blockingIssues });
+      }
+      app.say({ kind: "error", text: errors[0] });
       firstError.current?.focus();
+      return;
+    }
+    if (needsDiagnosticConfirm && go === "diagnostics") {
+      setSkipPrompt(true);
       return;
     }
     if (app.config.kind === "single" && collision && !app.config.overwrite) {
       app.say({ kind: "error", text: copy.wizard.collision });
       return;
     }
+    if (app.config.upmixEnabled) {
+      const eligible = app.config.upmixTracks.filter(({ role, index }) =>
+        app.config.outputTracks.some((track) => track.role === role && track.index === index));
+      if (!eligible.length || eligible.length !== app.config.upmixTracks.length) {
+        app.say({ kind: "error", text: copy.upmix.invalid });
+        app.setStep("output");
+        return;
+      }
+      if (app.config.upmixCodec === "flac" && /\.(mp4|m4v)$/i.test(app.config.output)) {
+        app.say({ kind: "error", text: copy.upmix.incompatible });
+        app.setStep("output");
+        return;
+      }
+    }
+    const derived = deriveLegacyFields(app.config, app.probeRef, app.probeForeign);
+    const unvalidated = app.config.outputTracks.some((item) =>
+      !app.config.diagnosticTracks.some((diag) => diag.role === item.role && diag.index === item.index),
+    );
+    if (unvalidated && !app.config.skipDiagnostic) {
+      app.say({ kind: "warning", text: copy.wizard.unvalidatedFinal });
+    }
     setSubmitting(true);
     app.setBusy(label);
     try {
-      const result = await startJob({ ...app.config, ...extra });
+      const result = await startJob({ ...app.config, ...derived, ...extra });
       if (!result.ok) {
         app.say({ kind: "error", text: `${label}: ${result.error.message}` });
         return;
@@ -221,39 +327,93 @@ export function NewJob() {
       <label className="check"><input type="checkbox" checked={app.config.overwrite} onChange={(e) => app.patch({ overwrite: e.target.checked })} /> {copy.wizard.overwrite}</label>
     </>}
 
-    {app.step === "tracks" && <div className="grid-2">
+    {app.step === "tracks" && <>
+      <p className="muted track-help">{app.config.kind === "batch" ? copy.wizard.batchTrackSample : copy.wizard.trackHelp}</p>
+      <div className="track-panels">
       <section className="panel">
         <h2>{copy.wizard.ref}</h2>
-        {app.probeRef?.ok ? <ProbeTable result={app.probeRef} locale={app.locale ?? "pt"} copy={copy} /> : <p className="muted">{copy.wizard.probeHint}</p>}
-        <Field label={copy.wizard.refLang}><input value={app.config.refLang} onChange={(e) => app.patch({ refLang: e.target.value })} /></Field>
-        {app.mode === "pro" && <Field label={copy.flags.refStreamIdx} hint={copy.wizard.autoSelect}>
-          <input value={app.config.refStreamIdx} onChange={(e) => app.patch({ refStreamIdx: e.target.value })} />
-        </Field>}
+        {app.probeRef?.ok
+          ? <ProbeMeta result={app.probeRef} locale={app.locale ?? "pt"} copy={copy} />
+          : <p className="muted">{copy.wizard.probeHint}</p>}
+        <AudioTrackTable
+          role="ref"
+          probe={app.probeRef}
+          diagnostic={app.config.diagnosticTracks}
+          output={app.config.outputTracks}
+          locale={app.locale ?? "pt"}
+          copy={copy}
+          onToggle={(list, index) => app.patch((current) => ({
+            [list === "diagnostic" ? "diagnosticTracks" : "outputTracks"]:
+              toggleTrack(list === "diagnostic" ? current.diagnosticTracks : current.outputTracks, "ref", index),
+            skipDiagnostic: list === "diagnostic" ? false : current.skipDiagnostic,
+          }))}
+        />
       </section>
       <section className="panel">
         <h2>{copy.wizard.foreign}</h2>
-        {app.probeForeign?.ok ? <ProbeTable result={app.probeForeign} locale={app.locale ?? "pt"} copy={copy} /> : <p className="muted">{copy.wizard.probeHint}</p>}
-        <Field label={copy.wizard.foreignLang} hint={copy.wizard.missingLang}>
-          <input value={app.config.foreignLang} onChange={(e) => app.patch({ foreignLang: e.target.value })} required />
-        </Field>
-        <Field label={copy.wizard.foreignTracks}>
-          <select value={["primary", "all"].includes(app.config.foreignTracks) ? app.config.foreignTracks : "indices"}
-            onChange={(e) => app.patch({ foreignTracks: e.target.value === "indices" ? "1" : e.target.value })}>
-            <option value="primary">{copy.wizard.tracksPrimary}</option>
-            <option value="all">{copy.wizard.tracksAll}</option>
-            <option value="indices">{copy.wizard.tracksIndices}</option>
-          </select>
-        </Field>
-        {!["primary", "all"].includes(app.config.foreignTracks) && <Field label={copy.wizard.tracksIndices}>
-          <input value={app.config.foreignTracks} onChange={(e) => app.patch({ foreignTracks: e.target.value })} />
-        </Field>}
-        {app.mode === "pro" && <Field label={copy.flags.foreignStreamIdx}>
-          <input value={app.config.foreignStreamIdx} onChange={(e) => app.patch({ foreignStreamIdx: e.target.value })} />
-        </Field>}
+        {app.probeForeign?.ok
+          ? <ProbeMeta result={app.probeForeign} locale={app.locale ?? "pt"} copy={copy} />
+          : <p className="muted">{copy.wizard.probeHint}</p>}
+        <AudioTrackTable
+          role="foreign"
+          probe={app.probeForeign}
+          diagnostic={app.config.diagnosticTracks}
+          output={app.config.outputTracks}
+          locale={app.locale ?? "pt"}
+          copy={copy}
+          onToggle={(list, index) => app.patch((current) => ({
+            [list === "diagnostic" ? "diagnosticTracks" : "outputTracks"]:
+              toggleTrack(list === "diagnostic" ? current.diagnosticTracks : current.outputTracks, "foreign", index),
+            skipDiagnostic: list === "diagnostic" ? false : current.skipDiagnostic,
+          }))}
+        />
       </section>
-    </div>}
+    </div>
+    </>}
 
     {app.step === "output" && <>
+      <section className="panel">
+        <h2>{copy.upmix.title}</h2>
+        <label className="check">
+          <input type="checkbox" checked={app.config.upmixEnabled} onChange={(e) => app.patch({ upmixEnabled: e.target.checked })} />
+          {copy.upmix.enable}
+        </label>
+        {app.config.upmixEnabled && <>
+          <Field label={copy.upmix.codec}>
+            <select value={app.config.upmixCodec} onChange={(e) => app.patch({ upmixCodec: e.target.value as JobConfig["upmixCodec"] })}>
+              <option value="eac3">Dolby Digital Plus (E-AC-3) 5.1</option>
+              <option value="ac3">Dolby Digital (AC-3) 5.1</option>
+              <option value="aac">AAC 5.1</option>
+              <option value="flac" disabled={/\.(mp4|m4v)$/i.test(app.config.output)}>FLAC 5.1</option>
+            </select>
+          </Field>
+          {app.config.upmixCodec !== "flac" && <Field label={copy.upmix.bitrate}>
+            <select value={app.config.upmixBitrate} onChange={(e) => app.patch({ upmixBitrate: Number(e.target.value) })}>
+              {[192, 224, 256, 320, 384, 448, 512, 576, 640].map((rate) => <option key={rate} value={rate}>{rate} kb/s</option>)}
+            </select>
+          </Field>}
+          <label className="check">
+            <input type="checkbox" checked={app.config.upmixKeepStereo} onChange={(e) => app.patch({ upmixKeepStereo: e.target.checked })} />
+            {copy.upmix.keepStereo}
+          </label>
+          <>
+            <p className="muted">{app.config.kind === "batch" ? copy.upmix.batch : copy.upmix.select}</p>
+            {app.config.outputTracks.map(({ role, index }) => {
+              const probe = role === "ref" ? app.probeRef : app.probeForeign;
+              const track = probe?.ok ? probe.streams.find((item) => item.index === index && item.type === "audio") : undefined;
+              if (!track) return null;
+              const stereo = track.channels === 2 && (!track.channelLayout || track.channelLayout === "stereo");
+              const selected = app.config.upmixTracks.some((item) => item.role === role && item.index === index);
+              return <label className="check" key={`${role}:${index}`}>
+                <input type="checkbox" disabled={!stereo} checked={stereo && selected}
+                  onChange={() => app.patch({ upmixTracks: toggleTrack(app.config.upmixTracks, role, index) })} />
+                {role === "ref" ? copy.upmix.reference : copy.upmix.foreign} #{index} · {track.language || "und"} · {track.title || track.codec} · {track.channelLayout || track.channels || "?"}
+                {selected && stereo ? ` → ${app.config.upmixCodec.toUpperCase()} 5.1` : ""}
+              </label>;
+            })}
+          </>
+        </>}
+      </section>
       {app.config.kind === "single" && <section className="panel">
         <h2>{copy.wizard.outputFile}</h2>
         <p className="muted">{copy.wizard.mkv}</p>
@@ -329,7 +489,8 @@ export function NewJob() {
       <dl className="review">
         <div><dt>{copy.wizard.entries}</dt><dd className="path">{app.config.kind === "batch" ? `${app.config.refDir} + ${app.config.foreignDir}` : `${app.config.ref} → ${app.config.foreign}`}</dd></div>
         <div><dt>{copy.wizard.destination}</dt><dd className="path">{app.config.kind === "batch" ? app.config.outputDir : app.config.output}</dd></div>
-        <div><dt>{copy.wizard.selectedTracks}</dt><dd>{app.config.refLang} / {app.config.foreignLang || copy.common.empty} · {app.config.foreignTracks}</dd></div>
+        <div><dt>{copy.wizard.diagnostic}</dt><dd>{app.config.skipDiagnostic ? copy.wizard.skipDiagnosticConfirm : summarizeTracks(app.config.diagnosticTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle)}</dd></div>
+        <div><dt>{copy.wizard.finalFile}</dt><dd>{summarizeTracks(app.config.outputTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle)}</dd></div>
         {collision && <div><dt>{copy.common.warning}</dt><dd>{copy.wizard.collision}</dd></div>}
         {app.config.subtitle && <div><dt>{copy.wizard.subtitle}</dt><dd className="path">{app.config.subtitle}</dd></div>}
         {advanced && <div><dt>{copy.mode.advanced}</dt><dd>{copy.mode.pro}</dd></div>}
@@ -350,5 +511,21 @@ export function NewJob() {
       {app.step !== "review" && <button type="button" className="primary" onClick={next}>{copy.common.next}</button>}
       <button type="button" onClick={() => app.resetDraft()}>{copy.common.cancel}</button>
     </footer>
+    {skipPrompt && <dialog className="modal" open role="dialog" aria-modal="true" aria-labelledby="skip-diag-title" onClick={() => setSkipPrompt(false)}>
+      <section className="panel" onClick={(event) => event.stopPropagation()}>
+        <h2 id="skip-diag-title">{copy.wizard.skipDiagnosticTitle}</h2>
+        <p>{copy.wizard.skipDiagnosticBody}</p>
+        <div className="actions">
+          <button type="button" onClick={() => setSkipPrompt(false)}>{copy.common.cancel}</button>
+          <button type="button" className="primary" onClick={() => {
+            app.patch({ skipDiagnostic: true, diagnosticTracks: [] });
+            setSkipPrompt(false);
+            const order: WizardStep[] = ["files", "tracks", "output", "review"];
+            const index = order.indexOf(app.step);
+            if (index >= 0 && index < order.length - 1) app.setStep(order[index + 1]);
+          }}>{copy.wizard.skipDiagnosticConfirm}</button>
+        </div>
+      </section>
+    </dialog>}
   </div>;
 }

@@ -633,11 +633,28 @@ fn list_preview_tracks(app: AppHandle, id: String) -> Result<Value, String> {
         return Ok(status);
     }
     let config = status.get("config").cloned().unwrap_or(json!({}));
+    let skip_diagnostic = config.get("skipDiagnostic").and_then(Value::as_bool).unwrap_or(false);
+    let diagnostic = config
+        .get("diagnosticTracks")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let mut tracks = audio_tracks_of(config.get("ref").and_then(Value::as_str).unwrap_or(""), "ref");
     tracks.extend(audio_tracks_of(
         config.get("foreign").and_then(Value::as_str).unwrap_or(""),
         "foreign",
     ));
+    if !diagnostic.is_empty() {
+        tracks.retain(|track| {
+            diagnostic.iter().any(|pick| {
+                pick.get("role").and_then(Value::as_str) == track.get("role").and_then(Value::as_str)
+                    && pick.get("index").and_then(Value::as_i64)
+                        == track.get("streamIndex").and_then(Value::as_i64)
+            })
+        });
+    } else if skip_diagnostic {
+        tracks.clear();
+    }
     let output = status.get("output").and_then(Value::as_str).unwrap_or("");
     if !output.is_empty() && Path::new(output).is_file() {
         tracks.extend(audio_tracks_of(output, "output"));

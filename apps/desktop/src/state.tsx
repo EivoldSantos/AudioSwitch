@@ -35,7 +35,7 @@ type AppState = {
   setScreen: (screen: Screen) => void;
   setStep: (step: WizardStep) => void;
   setActiveJobId: (id: string) => void;
-  patch: (partial: Partial<JobConfig>) => void;
+  patch: (partial: Partial<JobConfig> | ((current: JobConfig) => Partial<JobConfig>)) => void;
   resetDraft: () => void;
   setPrefs: (prefs: Prefs) => void;
   setProbeRef: (value: ProbeResult | null) => void;
@@ -169,8 +169,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setScreenState(value);
     setNotice(null);
   }, []);
-  const patch = useCallback((partial: Partial<JobConfig>) => {
-    setConfig((current) => ({ ...current, ...partial }));
+  const patch = useCallback((partial: Partial<JobConfig> | ((current: JobConfig) => Partial<JobConfig>)) => {
+    setConfig((current) => ({ ...current, ...(typeof partial === "function" ? partial(current) : partial) }));
   }, []);
   const resetDraft = useCallback(() => setConfig(defaultConfig()), []);
   const setPrefs = useCallback((value: Prefs) => {

@@ -15,8 +15,17 @@ export type Stream = {
   index: number;
   type: string;
   codec: string;
+  channels?: number;
+  channelLayout?: string;
   language: string | null;
   title: string | null;
+};
+
+export type TrackRole = "ref" | "foreign";
+
+export type SelectedTrack = {
+  role: TrackRole;
+  index: number;
 };
 
 export type ProbeOk = {
@@ -56,6 +65,14 @@ export type JobConfig = {
   refStreamIdx: string;
   foreignStreamIdx: string;
   foreignTracks: string;
+  diagnosticTracks: SelectedTrack[];
+  outputTracks: SelectedTrack[];
+  upmixEnabled: boolean;
+  upmixKeepStereo: boolean;
+  upmixCodec: "ac3" | "eac3" | "aac" | "flac";
+  upmixBitrate: number;
+  upmixTracks: SelectedTrack[];
+  skipDiagnostic: boolean;
   autoDetect: boolean;
   outputAudio: string;
   outputCsv: string;
@@ -194,6 +211,14 @@ export const defaultConfig = (): JobConfig => ({
   refStreamIdx: "",
   foreignStreamIdx: "",
   foreignTracks: "primary",
+  diagnosticTracks: [],
+  outputTracks: [],
+  upmixEnabled: false,
+  upmixKeepStereo: true,
+  upmixCodec: "eac3",
+  upmixBitrate: 640,
+  upmixTracks: [],
+  skipDiagnostic: false,
   autoDetect: true,
   outputAudio: "",
   outputCsv: "",
