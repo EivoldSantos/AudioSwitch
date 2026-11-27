@@ -13,9 +13,13 @@ dos textos integrais nas árvores vendorizadas.
 | zlib-ng 2.3.3 (modo compat zlib) | zlib | `native/zlib-ng/LICENSE.md` |
 | SQLite 3.51.0 (amalgamation) | domínio público | https://sqlite.org/copyright.html |
 | nlohmann/json (cabeçalhos) | MIT | `native/mkvtoolnix/lib/nlohmann-json` |
+| nv-codec-headers (só cabeçalhos) | MIT | `native/nv-codec-headers` |
+| AMD Advanced Media Framework (só cabeçalhos) | MIT | `native/amf-headers/LICENSE.txt` |
 
 O FFmpeg vendorizado **não** é configurado com `--enable-gpl`. Encoders/muxers
-usados (AAC nativo, AC3 nativo, PNG, PCM, Matroska, MP4) permanecem sob LGPL-2.1+.
+usados (AAC nativo, AC3 nativo, PNG, PCM, Matroska, MP4, NVENC/AMF/MF de preview)
+permanecem sob LGPL-2.1+. `libdav1d` ainda não entra neste build: AV1 sem GPU
+compatível falha com `unsupported_codec`. Nível 3 (OpenCL) não entra neste build.
 
 ## Runtime da interface (não linkado no core)
 
