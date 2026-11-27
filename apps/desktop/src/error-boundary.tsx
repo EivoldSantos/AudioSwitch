@@ -1,5 +1,4 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { resetBrokenStorage } from "./storage";
 
 type Props = { children: ReactNode };
 type State = { error: string | null };
@@ -22,10 +21,7 @@ export class ErrorBoundary extends Component<Props, State> {
       <p role="alert">{this.state.error}</p>
       <div className="actions">
         <button type="button" className="primary" onClick={() => this.setState({ error: null })}>Tentar de novo / Retry</button>
-        <button type="button" onClick={() => {
-          resetBrokenStorage();
-          window.location.reload();
-        }}>Restaurar / Restore</button>
+        <button type="button" onClick={() => window.location.reload()}>Restaurar / Restore</button>
       </div>
     </main>;
   }

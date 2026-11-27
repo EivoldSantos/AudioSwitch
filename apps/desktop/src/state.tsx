@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { isTauri, listJobs, onJobEvent, setConcurrency } from "./engine";
 import { t } from "./i18n";
 import {
-  loadDraft, loadLocale, loadMode, loadPrefs, loadProjects, loadQueue,
+  isStorageMemoryOnly, loadDraft, loadLocale, loadMode, loadPrefs, loadProjects, loadQueue,
   saveDraft, saveLocale, saveMode, savePrefs, saveProjects, saveQueue,
 } from "./storage";
 import {
@@ -122,6 +122,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [queue]);
 
   const say = useCallback((value: NoticeMessage) => setNotice(value), []);
+  useEffect(() => {
+    if (isStorageMemoryOnly()) {
+      say({ kind: "warning", text: t(locale ?? "pt").announce.storageMemory });
+    }
+  }, [locale, say]);
 
   const refreshJobs = useCallback(async () => {
     if (!isTauri()) return;

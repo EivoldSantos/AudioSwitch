@@ -16,7 +16,7 @@ const pt = {
   welcome: { title: "AudioSwitch", subtitle: "Idioma / Language" },
   unavailable: "Esta ação só está disponível no aplicativo desktop.",
   engineCode: "not_tauri",
-  announce: { screen: "Tela", saved: "Preferências salvas.", draft: "Rascunho conservado." },
+  announce: { screen: "Tela", saved: "Preferências salvas.", draft: "Rascunho conservado.", storageMemory: "O armazenamento local está bloqueado. As escolhas valem só nesta sessão." },
   common: {
     chooseFile: "Selecionar arquivo",
     chooseFolder: "Selecionar pasta",
@@ -294,7 +294,7 @@ const en: typeof pt = {
   welcome: { title: "AudioSwitch", subtitle: "Idioma / Language" },
   unavailable: "This action is only available inside the desktop app.",
   engineCode: "not_tauri",
-  announce: { screen: "Screen", saved: "Preferences saved.", draft: "Draft kept." },
+  announce: { screen: "Screen", saved: "Preferences saved.", draft: "Draft kept.", storageMemory: "Local storage is blocked. Choices apply only for this session." },
   common: {
     chooseFile: "Choose file",
     chooseFolder: "Choose folder",

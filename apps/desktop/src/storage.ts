@@ -11,9 +11,78 @@ const keys = {
   schema: "audioswitch.schema",
 };
 
-function read<T>(key: string, fallback: T): T {
+const memory = new Map<string, string>();
+let memoryOnly = false;
+let migrated = false;
+
+function switchToMemory(): void {
+  memoryOnly = true;
+}
+
+export function isStorageMemoryOnly(): boolean {
+  return memoryOnly;
+}
+
+function backendGet(key: string): string | null {
+  if (memoryOnly) return memory.get(key) ?? null;
   try {
-    const raw = localStorage.getItem(key);
+    return localStorage.getItem(key);
+  } catch {
+    switchToMemory();
+    return memory.get(key) ?? null;
+  }
+}
+
+function backendSet(key: string, value: string): void {
+  if (memoryOnly) {
+    memory.set(key, value);
+    return;
+  }
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    switchToMemory();
+    memory.set(key, value);
+  }
+}
+
+function backendRemove(key: string): void {
+  if (memoryOnly) {
+    memory.delete(key);
+    return;
+  }
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    switchToMemory();
+    memory.delete(key);
+  }
+}
+
+function migrate(): void {
+  if (migrated) return;
+  migrated = true;
+  try {
+    const current = Number(backendGet(keys.schema) || "1");
+    if (current === SCHEMA) return;
+    if (current < 2) {
+      const draft = read<Partial<JobConfig>>(keys.draft, {});
+      if (draft && typeof draft === "object") write(keys.draft, { ...defaultConfig(), ...draft, schemaVersion: 1 });
+    }
+    backendSet(keys.schema, String(SCHEMA));
+  } catch {
+    switchToMemory();
+  }
+}
+
+function ensure(): void {
+  migrate();
+}
+
+function read<T>(key: string, fallback: T): T {
+  ensure();
+  try {
+    const raw = backendGet(key);
     if (!raw) return fallback;
     return JSON.parse(raw) as T;
   } catch {
@@ -21,53 +90,33 @@ function read<T>(key: string, fallback: T): T {
   }
 }
 
+function readRaw(key: string): string | null {
+  ensure();
+  return backendGet(key);
+}
+
 function write(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    /* quota or private mode */
-  }
+  ensure();
+  backendSet(key, JSON.stringify(value));
 }
-
-function migrate(): void {
-  const current = Number(localStorage.getItem(keys.schema) || "1");
-  if (current === SCHEMA) return;
-  if (current < 2) {
-    const draft = read<Partial<JobConfig>>(keys.draft, {});
-    if (draft && typeof draft === "object") write(keys.draft, { ...defaultConfig(), ...draft, schemaVersion: 1 });
-  }
-  try {
-    localStorage.setItem(keys.schema, String(SCHEMA));
-  } catch {
-    /* ignore */
-  }
-}
-
-migrate();
 
 export function loadLocale(): Locale | null {
-  const value = localStorage.getItem(keys.locale);
+  const value = readRaw(keys.locale);
   return value === "pt" || value === "en" ? value : null;
 }
 
 export function saveLocale(locale: Locale): void {
-  try {
-    localStorage.setItem(keys.locale, locale);
-  } catch {
-    /* ignore */
-  }
+  ensure();
+  backendSet(keys.locale, locale);
 }
 
 export function loadMode(): Mode {
-  return localStorage.getItem(keys.mode) === "pro" ? "pro" : "simple";
+  return readRaw(keys.mode) === "pro" ? "pro" : "simple";
 }
 
 export function saveMode(mode: Mode): void {
-  try {
-    localStorage.setItem(keys.mode, mode);
-  } catch {
-    /* ignore */
-  }
+  ensure();
+  backendSet(keys.mode, mode);
 }
 
 export function loadPrefs(): Prefs {
@@ -107,11 +156,8 @@ export function saveQueue(items: QueueItem[]): void {
 }
 
 export function resetBrokenStorage(): void {
+  ensure();
   for (const key of Object.values(keys)) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      /* ignore */
-    }
+    backendRemove(key);
   }
 }
