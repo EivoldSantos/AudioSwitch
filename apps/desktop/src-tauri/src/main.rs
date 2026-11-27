@@ -1152,6 +1152,11 @@ fn hw_reenable(combination: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn hw_usage() -> Result<Value, String> {
+    audioswitch_core::hw_usage()
+}
+
+#[tauri::command]
 fn set_session_caps(payload: Value) -> Result<Value, String> {
     audioswitch_core::set_session_caps(&payload.to_string())
 }
@@ -1214,6 +1219,7 @@ fn main() {
             hw_redetect,
             hw_benchmark,
             hw_reenable,
+            hw_usage,
             set_session_caps
         ])
         .run(tauri::generate_context!())

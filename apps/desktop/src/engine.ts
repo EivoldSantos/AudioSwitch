@@ -230,6 +230,11 @@ export async function hwReenable(combination: unknown): Promise<Envelope> {
   return invoke<Envelope>("hw_reenable", { combination });
 }
 
+export async function hwUsage(): Promise<Envelope> {
+  if (!isTauri()) return unavailable("hw_usage");
+  return invoke<Envelope>("hw_usage");
+}
+
 export async function setSessionCaps(payload: unknown): Promise<Envelope> {
   if (!isTauri()) return unavailable("set_session_caps");
   return invoke<Envelope>("set_session_caps", { payload });

@@ -1,10 +1,20 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { cancelJob, deleteJob, pauseJob, resumeJob, retryJob } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
 import { fileName, HISTORY_STATUSES, type JobStatus, type QueueItem } from "../types";
+import { useHwUsage } from "../hw-usage";
 import { useJobProgress } from "../job-progress";
+import { UsageGauge } from "../usage-gauge";
 import { ConfirmJobDelete, Kebab } from "../widgets";
+
+function shortAdapter(name: string) {
+  return name
+    .replace(/^NVIDIA GeForce\s+/i, "")
+    .replace(/^Intel\(R\)\s+/i, "")
+    .replace(/\s*Graphics\s+/i, " ")
+    .trim() || name;
+}
 
 const LIVE_JOB_STATUSES = new Set<JobStatus>(["queued", "analyzing", "rendering", "publishing", "cancelling"]);
 
@@ -13,8 +23,11 @@ export function Queue() {
   const copy = t(app.locale ?? "pt");
   const [menuId, setMenuId] = useState<string | null>(null);
   const [pending, setPending] = useState<QueueItem | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
   const formatPercent = new Intl.NumberFormat(app.locale === "en" ? "en" : "pt-BR", { maximumFractionDigits: 1 });
-  const live = useJobProgress(app.queue.some((item) => item.native && LIVE_JOB_STATUSES.has(item.status)));
+  const running = app.queue.some((item) => item.native && LIVE_JOB_STATUSES.has(item.status));
+  const live = useJobProgress(running);
+  const usage = useHwUsage(running);
   const statusLabel: Record<JobStatus, string> = {
     draft: copy.queue.draft,
     queued: copy.queue.queued,
@@ -105,6 +118,18 @@ export function Queue() {
     {app.queue.length === 0 && <section className="panel empty"><p>{copy.queue.empty}</p></section>}
     {native.length > 0 && <>
       <h2>{copy.queue.drafts}</h2>
+      {running && <section className="panel queue-usage" aria-label={copy.queue.usage}>
+        <UsageGauge label={copy.queue.cpu} value={usage.cpu} />
+        {usage.adapters.map((adapter) => {
+          const label = shortAdapter(adapter.name || adapter.key || copy.queue.gpu);
+          const vram = adapter.dedicatedMiB > 0
+            ? `${formatPercent.format(adapter.dedicatedUsedMiB / 1024)}/${formatPercent.format(adapter.dedicatedMiB / 1024)} GB`
+            : "";
+          const decode = adapter.decode > 0.5 ? `${copy.queue.decode} ${formatPercent.format(adapter.decode)}%` : "";
+          const hint = [decode, vram].filter(Boolean).join(" · ");
+          return <UsageGauge key={adapter.key || adapter.name} label={label} value={adapter.util} hint={hint || undefined} />;
+        })}
+      </section>}
       <table className="queue-table">
         <thead>
           <tr>
@@ -121,7 +146,11 @@ export function Queue() {
             const step = item.status !== "cancelling" && sample && copy.queue.steps[sample.step];
             const progressLabel = step || statusLabel[item.status];
             const waiting = item.status === "paused" && item.stage === "matching";
-            return <tr key={item.id} data-queue-id={item.id} tabIndex={0}>
+            const activities = sample?.activities ?? [];
+            const expanded = openId === item.id;
+            const canExpand = LIVE_JOB_STATUSES.has(item.status);
+            return <Fragment key={item.id}>
+            <tr data-queue-id={item.id} tabIndex={0}>
               <td>
                 <button type="button" className="name-link" onClick={() => openItem(item.id)}>
                   {item.name || fileName(item.config.ref)}{waiting ? ` · ${copy.queue.waitingReview}` : ""}
@@ -132,6 +161,13 @@ export function Queue() {
                 <div className="queue-progress">
                   {item.status !== "paused" && <progress value={pct ?? undefined} max={100} aria-label={progressLabel} />}
                   <span className="queue-progress-value">{pct === null ? "" : `${formatPercent.format(Math.floor(pct * 10) / 10)}%`}</span>
+                  {canExpand && <button
+                    type="button"
+                    className="queue-expand"
+                    aria-expanded={expanded}
+                    aria-label={expanded ? copy.queue.hideDetails : copy.queue.details}
+                    onClick={() => setOpenId(expanded ? null : item.id)}
+                  >{expanded ? "▴" : "▾"}</button>}
                   <span className="muted queue-progress-step">{progressLabel}</span>
                 </div>
               </td>
@@ -145,7 +181,24 @@ export function Queue() {
                   <button type="button" role="menuitem" onClick={() => askDelete(item)}>{copy.queue.deleteJob}</button>
                 </Kebab>
               </td>
-            </tr>;
+            </tr>
+            {expanded && <tr className="queue-details-row">
+              <td colSpan={4}>
+                <p className="muted queue-details-title">{copy.queue.parallel}</p>
+                {activities.length === 0 && <p className="muted">{progressLabel}</p>}
+                <ul className="queue-live">
+                  {activities.map((activity) => (
+                    <li key={activity.id}>
+                      <span>{copy.queue.steps[activity.step] || activity.step}</span>
+                      <progress value={activity.percent} max={100} />
+                      <span className="queue-progress-value">{formatPercent.format(Math.floor(activity.percent * 10) / 10)}%</span>
+                      {activity.detail ? <small className="muted">{activity.detail}</small> : null}
+                    </li>
+                  ))}
+                </ul>
+              </td>
+            </tr>}
+            </Fragment>;
           })}
         </tbody>
       </table>

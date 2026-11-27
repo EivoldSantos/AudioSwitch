@@ -1,8 +1,24 @@
 import { useEffect, useState } from "react";
 import { isTauri, listJobProgress } from "./engine";
 
-type ProgressSample = { step: string; percent: number };
+export type ProgressActivity = {
+  id: string;
+  step: string;
+  percent: number;
+  detail?: string;
+};
+
+export type ProgressSample = {
+  step: string;
+  percent: number;
+  activities: ProgressActivity[];
+};
+
 const empty = new Map<string, ProgressSample>();
+
+function asNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
+}
 
 export function useJobProgress(enabled: boolean): ReadonlyMap<string, ProgressSample> {
   const [samples, setSamples] = useState<ReadonlyMap<string, ProgressSample>>(empty);
@@ -21,15 +37,37 @@ export function useJobProgress(enabled: boolean): ReadonlyMap<string, ProgressSa
           const next = new Map<string, ProgressSample>();
           for (const [id, value] of Object.entries(response.progress)) {
             if (!value || typeof value !== "object") continue;
-            const { step, percent } = value as Partial<ProgressSample>;
-            if (typeof step === "string" && typeof percent === "number" && Number.isFinite(percent)) {
-              next.set(id, { step, percent });
+            const row = value as Partial<ProgressSample> & { activities?: unknown };
+            if (typeof row.step !== "string" || typeof row.percent !== "number" || !Number.isFinite(row.percent)) continue;
+            const activities: ProgressActivity[] = [];
+            if (Array.isArray(row.activities)) {
+              for (const item of row.activities) {
+                if (!item || typeof item !== "object") continue;
+                const activity = item as Record<string, unknown>;
+                if (typeof activity.step !== "string") continue;
+                activities.push({
+                  id: typeof activity.id === "string" ? activity.id : activity.step,
+                  step: activity.step,
+                  percent: asNumber(activity.percent),
+                  detail: typeof activity.detail === "string" ? activity.detail : undefined,
+                });
+              }
             }
+            next.set(id, { step: row.step, percent: row.percent, activities });
           }
-          setSamples((current) => next.size === current.size && [...next].every(([id, sample]) => {
-            const previous = current.get(id);
-            return previous?.step === sample.step && previous.percent === sample.percent;
-          }) ? current : next);
+          setSamples((current) => {
+            if (current.size === next.size && [...next].every(([id, sample]) => {
+              const previous = current.get(id);
+              if (!previous || previous.step !== sample.step || previous.percent !== sample.percent) return false;
+              if (previous.activities.length !== sample.activities.length) return false;
+              return previous.activities.every((activity, index) => {
+                const other = sample.activities[index];
+                return activity.id === other.id && activity.step === other.step &&
+                  activity.percent === other.percent && activity.detail === other.detail;
+              });
+            })) return current;
+            return next;
+          });
         }
       } catch {
         // Keep the last sample if a progress request fails transiently.

@@ -159,15 +159,97 @@ tr.selected { background: #332348; }
 .log-list .error { color: #ffb6c3; }
 .log-list .warning { color: #ffd18a; }
 progress { width: 6rem; }
+.queue-usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem 1.4rem;
+  margin: 0 0 1rem;
+  justify-content: flex-start;
+  align-items: flex-end;
+}
+.usage-gauge {
+  margin: 0;
+  width: 8.6rem;
+  text-align: center;
+}
+.usage-gauge svg { width: 100%; height: auto; display: block; }
+.usage-gauge-track, .usage-gauge-band {
+  fill: none;
+  stroke-width: 8;
+  stroke-linecap: butt;
+}
+.usage-gauge-track { stroke: #2f2a38; }
+.usage-gauge-tick { stroke: #c4b8cd; stroke-width: 1.2; }
+.usage-gauge-mark {
+  fill: #c4b8cd;
+  font-size: 7px;
+  text-anchor: middle;
+  dominant-baseline: middle;
+}
+.usage-gauge-needle {
+  stroke: #f5f1fa;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+.usage-gauge-hub { fill: #f5f1fa; }
+.usage-gauge figcaption {
+  display: grid;
+  gap: .2rem;
+  justify-items: center;
+  margin-top: -.3rem;
+}
+.usage-gauge strong {
+  font-size: .82rem;
+  max-width: 8.6rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.usage-gauge-value {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  padding: .12rem .55rem;
+  border-radius: 999px;
+  min-width: 2.6rem;
+}
+.usage-gauge small { color: #c4b8cd; font-size: .72rem; }
 .queue-progress {
   display: grid;
-  grid-template-columns: minmax(4rem, 10rem) auto;
+  grid-template-columns: minmax(4rem, 10rem) auto 1.6rem;
   align-items: center;
   gap: .25rem .5rem;
 }
 .queue-progress progress { width: 100%; }
 .queue-progress-value { font-variant-numeric: tabular-nums; }
 .queue-progress-step { grid-column: 1 / -1; }
+.queue-expand {
+  width: 1.6rem;
+  min-width: 1.6rem;
+  padding: .15rem 0;
+  background: transparent;
+  border-color: transparent;
+  line-height: 1;
+}
+.queue-details-row td {
+  padding: .35rem .6rem .8rem;
+  background: #15131a;
+}
+.queue-details-title { margin: 0 0 .4rem; }
+.queue-live {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: .35rem;
+}
+.queue-live li {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(5rem, 10rem) auto;
+  gap: .35rem .6rem;
+  align-items: center;
+}
+.queue-live progress { width: 100%; }
+.queue-live small { grid-column: 1 / -1; }
 .queue-table .name-link {
   background: transparent;
   border: 0;
