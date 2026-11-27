@@ -1,9 +1,14 @@
 name: Windows x64
 on: [push, pull_request, workflow_dispatch]
 
+concurrency:
+  group: windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   desktop:
     runs-on: windows-2022
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,16 +22,26 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Build static FFmpeg
+      - uses: actions/cache@v4
+        id: native
+        with:
+          path: |
+            build/zlib-install
+            build/ffmpeg-install
+            build/opencv-install
+          key: win-native-${{ hashFiles('scripts/build-zlib.sh', 'scripts/build-ffmpeg.sh', 'scripts/build-opencv.sh', 'docs/NATIVE_SOURCES.md') }}
+      - name: Build static zlib and FFmpeg
+        if: steps.native.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: bash scripts/build-ffmpeg.sh
       - name: Build static OpenCV
+        if: steps.native.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: bash scripts/build-opencv.sh
       - name: Native unit tests (temporal, tracks, mux and jobs)
         shell: pwsh
         run: |
-          cmake -S core -B build/core-tests -G Ninja -DCMAKE_BUILD_TYPE=Release -DAUDIOSWITCH_BUILD_TESTS=ON
+          cmake -S core -B build/core-tests -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release -DAUDIOSWITCH_BUILD_TESTS=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build/core-tests --target audioswitch_temporal_tests audioswitch_tracks_tests audioswitch_mux_tests audioswitch_jobs_tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -38,18 +53,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./build/core-tests/audioswitch_jobs_tests.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
       - name: Build and test native CLI
         shell: pwsh
         run: |
           $env:AUDIOSWITCH_FFMPEG_PREFIX = Join-Path $PWD 'build/ffmpeg-install'
+          $env:CMAKE_GENERATOR = 'NMake Makefiles'
           cargo build --locked --release -p audioswitch-core
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/test-probe.ps1 -Cli ./target/release/audioswitch-cli.exe
           ./scripts/check-static-link.ps1 -Binary ./target/release/audioswitch-cli.exe
+      - name: Sync bundled license files
+        shell: pwsh
+        run: ./scripts/sync-bundle-legal.ps1
       - name: Build desktop
         shell: pwsh
         run: |
           $env:AUDIOSWITCH_FFMPEG_PREFIX = Join-Path $PWD 'build/ffmpeg-install'
+          $env:CMAKE_GENERATOR = 'NMake Makefiles'
           Set-Location apps/desktop
           npm ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -59,11 +82,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Set-Location ../..
           ./scripts/check-static-link.ps1 -Binary ./target/release/audioswitch.exe
+      - name: Package release artifacts
+        shell: pwsh
+        run: |
+          ./scripts/package-release.ps1
+          ./scripts/check-release-layout.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: audioswitch-windows-x64
           if-no-files-found: error
           path: |
-            target/release/audioswitch.exe
-            target/release/audioswitch-cli.exe
-            target/release/bundle/nsis/*.exe
+            dist/release/*.zip
+            dist/release/*.exe
+            dist/release/SHA256SUMS.txt

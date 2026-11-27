@@ -1,35 +1,45 @@
 # AudioSwitch
 
-Primeira fatia do aplicativo Windows x64. A CLI e o desktop compartilham a inspeção de mídia via C ABI e bibliotecas estáticas do FFmpeg. A interface oferece seleção de idioma, seleção de arquivo, arrastar e soltar e descoberta de faixas.
+Aplicativo Windows x64 que sincroniza faixas de áudio e legendas de uma edição à linha do tempo de outra. O core C++ é estático (FFmpeg, OpenCV, SQLite). A CLI e o desktop Tauri compartilham o mesmo motor. Licença: **GPL-2.0-or-later**.
 
-## Build de desenvolvimento
+As fases 0–6 da [sequência](docs/spec/15-sequencia-de-implementacao.md) estão implementadas (probe, caracterização, matching, faixas, mux, jobs e UI). A fase 7 empacota portátil, instalador NSIS, avisos e CI; o aceite em Windows limpo ainda precisa ser arquivado (`docs/RELEASE.md`).
 
-Use Visual Studio Build Tools x64 com C++, CMake 3.21 ou superior, MSYS2 com make, Rust MSVC e Node/npm. Compile a partir de um caminho sem espaços para o configure/Makefile do FFmpeg. Inicie a partir do terminal de desenvolvedor x64. No MSYS2 com o ambiente do Visual Studio herdado, execute `bash scripts/build-ffmpeg.sh`.
+## Artefatos
 
-No PowerShell, a partir da raiz:
+| Pacote | Requisito |
+|---|---|
+| Desktop portátil (`AudioSwitch.exe`) | WebView2 já disponível no Windows |
+| Instalador NSIS | Pode provisionar o WebView2 offline |
+| CLI (`audioswitch-cli.exe`) | Nenhum WebView2 |
+
+O runtime **não** inicia `ffmpeg.exe`, `ffprobe`, `mkvmerge`, Python nem Node.
+
+## Build
+
+Instruções completas (fonte correspondente): [`docs/BUILD.md`](docs/BUILD.md). Resumo:
 
 ```powershell
-$env:AUDIOSWITCH_FFMPEG_PREFIX = Join-Path $PWD 'build/ffmpeg-install'
-cargo build --release -p audioswitch-core
+# terminal de desenvolvedor x64; caminho sem espaços
+bash scripts/build-ffmpeg.sh
+bash scripts/build-opencv.sh
+$env:AUDIOSWITCH_FFMPEG_PREFIX = Join-Path $PWD "build/ffmpeg-install"
+$env:CMAKE_GENERATOR = "NMake Makefiles"
+cargo build --locked --release -p audioswitch-core
 pwsh -File scripts/test-probe.ps1 -Cli ./target/release/audioswitch-cli.exe
 Set-Location apps/desktop
 npm ci
 npm exec -- tauri icon icon.svg
+Set-Location ../..
+pwsh -File scripts/sync-bundle-legal.ps1
+Set-Location apps/desktop
 npm run tauri build
+Set-Location ../..
+pwsh -File scripts/package-release.ps1
+pwsh -File scripts/check-release-layout.ps1
 ```
 
-Notas do build local:
+CLI: `audioswitch-cli probe caminho`. Envelope JSON com `schemaVersion` e `ok`. Código 0 sucesso, 1 falha de leitura, 2 uso inválido.
 
-- O caminho do repositório não pode ter espaços, nem passar por junction: o Vite mistura o caminho real com o da junction e o build do frontend falha. Clone ou copie o workspace para um caminho curto, como `C:\as-build\repo`.
-- Se o CMake não achar a sua versão do Visual Studio, defina `CMAKE_GENERATOR="NMake Makefiles"` no terminal de desenvolvedor x64 antes do `cargo build`.
-- `pwsh -File scripts/check-static-link.ps1 -Binary <exe>` falha se o executável importar DLLs de mídia ou do runtime do VC. Rode uma vez por binário.
+## Licenças
 
-Uso da CLI: `audioswitch-cli probe caminho-do-arquivo`. A saída bem-formada do core inclui `schemaVersion`, `ok` e o resultado ou erro. O processo retorna 0 para sucesso, 1 para falha de leitura e 2 para uso inválido.
-
-O instalador está configurado para incluir a instalação offline do WebView2. O executável portátil do desktop requer o WebView2 disponível no Windows. O build usa ferramentas de desenvolvimento e dependências npm/Cargo. A inspeção de mídia executa localmente, dentro do processo.
-
-## Escopo atual
-
-O desktop tem a casca das telas da spec 11 (assistente, fila, projetos, histórico, diagnóstico, configurações, licenças) com probe e rascunho locais. As ações que dependem do motor ainda devolvem `not_implemented`. A CI cobre o build Windows e o teste da CLI. Ligar o pipeline à UI, preview, SQLite, shadcn/ui e o empacotamento em Windows limpo continuam pendentes.
-
-O código novo adota GPL-2.0-or-later. Cada componente de terceiros mantém seus próprios avisos e licenças. Uma distribuição pública exige revisão da configuração de build e dos fontes correspondentes.
+`LICENSE` (GPL-2), `COPYING` (or-later), `legal/NOTICE.md` e `legal/SOURCE.txt`. Inventário de revisões: `docs/NATIVE_SOURCES.md`. A tela Licenças do desktop lista o que entra no binário.

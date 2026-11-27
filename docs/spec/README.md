@@ -19,12 +19,13 @@ Use este índice como entrada. Cada documento define um domínio, seu contrato e
 | [13 · Build e distribuição](13-build-e-distribuicao.md) | Toolchain, Windows, fontes e verificação de runtime |
 | [14 · Testes e paridade](14-testes-e-paridade.md) | Fixtures, comparação e critérios por nível |
 | [15 · Sequência de implementação](15-sequencia-de-implementacao.md) | Fases, dependências e gates |
+| [RELEASE](../RELEASE.md) | Artefatos da fase 7 e matriz de aceite em Windows limpo |
 
 ## Fontes de verdade
 
 - AVSync.py é a referência de comportamento do motor e da CLI. AVSync_batch.py descreve o pareamento e AVSync_GUI.py ajuda a inventariar os controles do modo profissional.
 - [Fontes nativos vendorizados](../NATIVE_SOURCES.md) registra as revisões copiadas.
-- [README do monorepo](../../README.md) documenta o que está disponível hoje. O código atual expõe a inspeção nativa, tem frontend de inspeção e um esqueleto de CI. A execução ponta a ponta e o instalador permanecem sem validação registrada.
+- [README do monorepo](../../README.md) documenta o estado atual (fases 0–6 no código; fase 7 empacota release). O aceite em Windows limpo permanece em [RELEASE.md](../RELEASE.md).
 
 ## Convenções
 

@@ -143,4 +143,16 @@ O gate da fase 5 está fechado: Windows local processa lote, reinicia e recupera
 
 O gate da fase 6 está fechado: dois idiomas e os fluxos (enfileirar, pausar na revisão, preview MP4, retomar, cancelar) existem no motor e na UI. O player com proxy não foi exercido dentro do WebView2 nesta sessão — o Vite não chama o ABI; o remux MP4 foi validado pelo CLI nas fixtures `ref_plain`.
 
-A fase 7 (release portátil/instalador/CI) continua planejada.
+**Evidência da fase 7 (release: portátil, NSIS, licença, CI) — implementação, gate de Windows limpo ainda aberto:**
+
+| Item | Resultado |
+|---|---|
+| Licença do produto | `LICENSE` (GPL-2), `COPYING` (GPL-2.0-or-later), `legal/NOTICE.md`, `legal/SOURCE.txt` |
+| Tela Licenças | Inventário JSON (`apps/desktop/src/inventory.json`) com revisão, licença e se o componente entra no binário |
+| Empacotamento | `scripts/package-release.ps1` gera zip portátil, zip da CLI, cópia do NSIS e `SHA256SUMS.txt`; `scripts/check-release-layout.ps1` confere avisos e hashes |
+| NSIS | `tauri.conf.json`: `offlineInstaller` do WebView2, seletor pt-BR/en, `licenseFile` e recursos legais via `scripts/sync-bundle-legal.ps1` |
+| Fonte correspondente | `docs/BUILD.md` descreve toolchain, FFmpeg/OpenCV estáticos, CLI, desktop e pacote |
+| CI | `.github/workflows/windows.yml`: cache dos prefixos nativos, testes NMake, CLI, desktop, empacote e upload de zips/`SHA256SUMS.txt` |
+| Windows limpo / rede desligada | **Não verificado.** Checklist em `docs/RELEASE.md` |
+
+O gate da fase 7 **não fecha** até a matriz de `docs/RELEASE.md` ser executada numa VM Windows x64 sem ferramentas de build e a evidência ser arquivada.

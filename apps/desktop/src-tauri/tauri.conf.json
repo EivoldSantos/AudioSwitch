@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run sync-legal && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -19,6 +19,19 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "windows": { "webviewInstallMode": { "type": "offlineInstaller" } }
+    "publisher": "AudioSwitch",
+    "copyright": "Copyright (c) AudioSwitch contributors",
+    "licenseFile": "resources/LICENSE",
+    "shortDescription": "Sincroniza áudio e legendas entre edições de vídeo.",
+    "longDescription": "AudioSwitch sincroniza faixas de áudio e legendas de uma edição à linha do tempo de outra. Windows x64, offline, GPL-2.0-or-later.",
+    "resources": ["resources/*"],
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller" },
+      "nsis": {
+        "displayLanguageSelector": true,
+        "installMode": "both",
+        "languages": ["PortugueseBR", "English"]
+      }
+    }
   }
 }
