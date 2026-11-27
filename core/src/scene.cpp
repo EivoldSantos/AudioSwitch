@@ -98,16 +98,49 @@ public:
         SceneResult result;
         result_ = &result;
         if (!open()) return finish(result);
-        if (!read_all()) return finish(result);
+        read_all();
+        const auto report = video_.report();
+        result.hw_backend = audioswitch::hw::backend_name(report.backend);
+        if (!report.reason.empty()) result.hw_reason = report.reason;
+        audioswitch::diag::emit(audioswitch::diag::Level::Info, "hw", "decode_finished",
+                                std::string("Cenas decodificadas · ") +
+                                    (report.backend == audioswitch::hw::Backend::D3D11va ? "GPU" : "CPU"),
+                                {{"backend", result.hw_backend},
+                                 {"adapter", report.adapter_name},
+                                 {"reason", report.reason},
+                                 {"frames", report.frames},
+                                 {"decodeMs", report.decode_ms},
+                                 {"fallbacks", report.fallbacks},
+                                 {"swFormat", report.sw_format},
+                                 {"path", request_.path}});
         return finish(result);
     }
 
 private:
     SceneResult finish(SceneResult &result) {
-        if (result.error.empty() && result.frames.empty()) {
+        if (result.error.empty() && result.frames.empty() && !stopped_by_limit_) {
             result.error = "Frame extraction yielded zero frames or timestamps";
         }
         return std::move(result);
+    }
+
+    double packet_seconds(const AVPacket *packet) const {
+        if (!packet || packet->pts == AV_NOPTS_VALUE || !stream_) return -1.0;
+        return static_cast<double>(packet->pts) * av_q2d(stream_->time_base);
+    }
+
+    bool reached_end(double position) {
+        if (position < 0) return false;
+        double limit = request_.end_time;
+        if (request_.end_limit) {
+            const double live = request_.end_limit->load(std::memory_order_relaxed);
+            if (live > 0 && (limit <= 0 || live < limit)) limit = live;
+        }
+        if (limit > 0 && position >= limit) {
+            stopped_by_limit_ = true;
+            return true;
+        }
+        return false;
     }
 
     bool fail(const std::string &message) {
@@ -146,6 +179,7 @@ private:
         decode.backend = decision.backend;
         decode.adapter_key = decision.adapter_key;
         decode.require_gpu = request_.require_gpu;
+        decode.wait_session = prefs.mode == "gpu" || request_.require_gpu;
         std::string decode_error;
         if (!video_.open(stream_, decode, decode_error)) return fail(decode_error);
         const auto report = video_.report();
@@ -160,7 +194,9 @@ private:
                                  {"adapter", result_->hw_adapter},
                                  {"reason", result_->hw_reason},
                                  {"extraHwFrames", report.extra_hw_frames},
-                                 {"memoryBudget", audioswitch::hw::global_prefs().memory_budget}});
+                                 {"memoryBudget", audioswitch::hw::global_prefs().memory_budget},
+                                 {"startTime", request_.start_time},
+                                 {"endTime", request_.end_time}});
 
         png_ = avcodec_find_encoder(AV_CODEC_ID_PNG);
         if (!png_) return fail("PNG encoder is not available in this FFmpeg build");
@@ -171,6 +207,13 @@ private:
         offset_ = 0;
         if (input_->start_time != AV_NOPTS_VALUE) {
             offset_ = av_rescale_q(-input_->start_time, AV_TIME_BASE_Q, stream_->time_base);
+        }
+        if (request_.start_time > 0.4) {
+            const double seek_to = std::max(0.0, request_.start_time - 2.0);
+            int64_t ts = static_cast<int64_t>(std::llrint(seek_to * AV_TIME_BASE));
+            if (input_->start_time != AV_NOPTS_VALUE) ts += input_->start_time;
+            av_seek_frame(input_.get(), -1, ts, AVSEEK_FLAG_BACKWARD);
+            video_.flush();
         }
         return true;
     }
@@ -328,6 +371,8 @@ private:
         char text[64];
         std::snprintf(text, sizeof(text), "%.6g", av_q2d(out_time_base_) * static_cast<double>(frame->pts));
         scene.time = std::strtod(text, nullptr);
+        if (request_.start_time > 0 && scene.time + 0.02 < request_.start_time) return true;
+        if (request_.end_time > 0 && scene.time >= request_.end_time) return true;
 
         GrayImage gray;
         if (!to_gray(frame, gray)) return false;
@@ -401,7 +446,21 @@ private:
 
     bool finish_stream() {
         if (graph_ && !drain_after_flush()) return false;
-        if (progress_) progress_(1.0);
+        if (progress_) progress_(stopped_by_limit_ ? last_fraction_ : 1.0);
+        const auto report = video_.report();
+        result_->hw_backend = audioswitch::hw::backend_name(report.backend);
+        if (!report.reason.empty()) result_->hw_reason = report.reason;
+        audioswitch::diag::emit(audioswitch::diag::Level::Info, "hw", "decode_report",
+                                std::string("Cenas decodificadas · ") +
+                                    (report.backend == audioswitch::hw::Backend::D3D11va ? "GPU" : "CPU"),
+                                {{"stage", "scenes"},
+                                 {"path", request_.path},
+                                 {"backend", result_->hw_backend},
+                                 {"adapter", report.adapter_name},
+                                 {"reason", report.reason},
+                                 {"decodedFrames", report.frames},
+                                 {"decodeMs", report.decode_ms},
+                                 {"fallbacks", report.fallbacks}});
         return true;
     }
 
@@ -413,10 +472,15 @@ private:
             if (status == AVERROR_EOF) break;
             if (status < 0) return fail("Read failed: " + av_message(status));
             if (packet->stream_index == stream_->index) {
+                const double position = packet_seconds(packet.get());
+                if (reached_end(position)) {
+                    av_packet_unref(packet.get());
+                    break;
+                }
                 double fraction = 0.0;
-                if (total > 0 && packet->pts != AV_NOPTS_VALUE) {
-                    const double position = static_cast<double>(packet->pts) * av_q2d(stream_->time_base);
+                if (total > 0 && position >= 0) {
                     fraction = std::min(1.0, std::max(0.0, position / total));
+                    last_fraction_ = fraction;
                 }
                 if (progress_ && !progress_(fraction)) return fail("cancelled");
                 const bool ok = decode(packet.get());
@@ -486,9 +550,15 @@ private:
                     break;
                 }
                 if (packet->stream_index == stream_->index) {
-                    if (total > 0 && packet->pts != AV_NOPTS_VALUE) {
-                        const double position = static_cast<double>(packet->pts) * av_q2d(stream_->time_base);
-                        fraction.store(std::min(1.0, std::max(0.0, position / total)));
+                    const double position = packet_seconds(packet.get());
+                    if (reached_end(position)) {
+                        av_packet_unref(packet.get());
+                        break;
+                    }
+                    if (total > 0 && position >= 0) {
+                        const double frac = std::min(1.0, std::max(0.0, position / total));
+                        fraction.store(frac);
+                        last_fraction_ = frac;
                     }
                     const bool ok = decode_packet(packet.get());
                     av_packet_unref(packet.get());
@@ -561,6 +631,8 @@ private:
     AVRational out_time_base_{1, 1000};
     int64_t offset_ = 0;
     int encoder_format_ = -1;
+    double last_fraction_ = 0;
+    bool stopped_by_limit_ = false;
 };
 
 }  // namespace

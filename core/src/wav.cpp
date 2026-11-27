@@ -207,6 +207,7 @@ Bounds audio_bounds(const Pcm &pcm, double threshold_db, const std::function<voi
             last = i;
         }
     }
+    if (progress) progress(1.0);
     out.ok = true;
     if (first < 0) return out;
     out.found = true;

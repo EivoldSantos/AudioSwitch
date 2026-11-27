@@ -15,12 +15,15 @@
 #include "tracks.hpp"
 #include "visual.hpp"
 #include "wav.hpp"
+#include "hw/hw_caps.hpp"
 #include "hw/hw_policy.hpp"
 #include "hw/hw_types.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +37,7 @@
 #include <sstream>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -244,52 +248,321 @@ bool save_row(const std::string &id, std::string status, std::string stage, cons
 }
 
 // Live samples are process-local. SQLite remains the source of job lifecycle state.
+struct ProgressActivity {
+    std::string id;
+    std::string step;
+    double percent = 0;
+    std::string detail;
+};
+
 struct ProgressSample {
     std::string step;
-    double percent;
+    double percent = 0;
+    std::vector<ProgressActivity> activities;
 };
 
 std::mutex progress_mutex;
 std::map<std::string, ProgressSample> active_progress;
 
+int step_rank(std::string_view step) {
+    if (step == "probe_ref" || step == "probe_foreign" || step == "select_tracks") return 1;
+    if (step == "audio" || step == "read_ref_audio" || step == "scan_ref_audio" || step == "read_foreign_audio" ||
+        step == "scan_foreign_audio")
+        return 2;
+    if (step == "load_anchors" || step == "scenes" || step == "scenes_ref" || step == "scenes_foreign") return 3;
+    if (step == "compare_scenes" || step == "sample_scenes") return 4;
+    if (step == "compute_segments") return 5;
+    if (step == "sync_audio" || step == "process_subtitles") return 6;
+    if (step == "wait_mux" || step == "upmix_audio" || step == "encode_audio" || step == "mux_streams") return 7;
+    if (step == "publish" || step == "export_tracks" || step == "finalize") return 8;
+    return 0;
+}
+
 class JobProgress {
 public:
     explicit JobProgress(const std::string &id) : id_(id) {}
     ~JobProgress() {
+        {
+            std::lock_guard<std::mutex> self(mu_);
+            publish();
+        }
         std::lock_guard<std::mutex> lock(progress_mutex);
         active_progress.erase(id_);
     }
 
     void report(const char *step, double percent) {
         using namespace std::chrono;
+        std::lock_guard<std::mutex> self(mu_);
         percent = std::clamp(percent, percent_, 99.0);
-        const auto now = steady_clock::now();
-        if (step_ == step && (percent - percent_ < 0.01 || now - last_ < milliseconds(150))) return;
-        step_ = step;
+        const int incoming = step_rank(step);
+        const int current = step_rank(step_);
+        const bool step_changed = incoming >= current && step_ != step;
+        const bool moved = step_changed || percent - percent_ >= 0.01;
+        if (step_changed) {
+            for (auto it = activities_.begin(); it != activities_.end();) {
+                if (step_rank(it->second.step) < incoming) it = activities_.erase(it);
+                else ++it;
+            }
+            step_ = step;
+        }
         percent_ = percent;
-        last_ = now;
-        std::lock_guard<std::mutex> lock(progress_mutex);
-        active_progress.insert_or_assign(id_, ProgressSample{step_, percent_});
+        if (moved) maybe_publish(step_changed || percent_ >= 98.5);
+    }
+
+    void activity(const char *id, const char *step, double percent, std::string detail = {}) {
+        std::lock_guard<std::mutex> self(mu_);
+        const bool fresh = activities_.find(id) == activities_.end() || activities_[id].step != step;
+        const double clamped = std::clamp(percent, 0.0, 100.0);
+        ProgressActivity row{id, step, clamped, std::move(detail)};
+        activities_[id] = std::move(row);
+        maybe_publish(fresh || clamped >= 99.5);
     }
 
     auto range(const char *step, double from, double to) {
         report(step, from);
         return [this, step, from, to](double fraction) {
             report(step, from + std::clamp(fraction, 0.0, 1.0) * (to - from));
+            activity(step, step, std::clamp(fraction, 0.0, 1.0) * 100.0);
         };
     }
 
 private:
+    void maybe_publish(bool force) {
+        using namespace std::chrono;
+        const auto now = steady_clock::now();
+        if (!force && now - last_publish_ < milliseconds(150)) {
+            dirty_ = true;
+            return;
+        }
+        last_publish_ = now;
+        dirty_ = false;
+        publish();
+    }
+
+    void publish() {
+        std::vector<ProgressActivity> list;
+        list.reserve(activities_.size());
+        for (const auto &item : activities_) list.push_back(item.second);
+        std::lock_guard<std::mutex> lock(progress_mutex);
+        active_progress.insert_or_assign(id_, ProgressSample{step_, percent_, std::move(list)});
+    }
+
     std::string id_;
     std::string step_;
     double percent_ = 0;
-    std::chrono::steady_clock::time_point last_{};
+    std::map<std::string, ProgressActivity> activities_;
+    std::chrono::steady_clock::time_point last_publish_{};
+    bool dirty_ = false;
+    std::mutex mu_;
 };
 
 bool cancel_requested(const std::string &id) { return store::peek_command(id) == "cancel"; }
 
+bool env_flag(const char *name) {
+#ifdef _WIN32
+    char text[8]{};
+    size_t n = 0;
+    getenv_s(&n, text, name);
+    return n > 1 && text[0] == '1';
+#else
+    const char *env = std::getenv(name);
+    return env && env[0] == '1';
+#endif
+}
+
+bool scene_extract_serial() { return env_flag("AS_SCENE_SERIAL"); }
+bool pipeline_serial() { return env_flag("AS_PIPELINE_SERIAL"); }
+
+bool adapter_supports_spec(const audioswitch::hw::CapsSnapshot &caps, const std::string &key,
+                           const audioswitch::hw::StreamSpec &spec) {
+    if (key.empty() || spec.codec.empty()) return false;
+    for (const auto &item : caps.adapters) {
+        if (item.info.key != key) continue;
+        std::string reason;
+        return audioswitch::hw::combination_allowed(item, spec, reason);
+    }
+    return false;
+}
+
+audioswitch::hw::StreamSpec video_spec_from_probe(const json &probe) {
+    audioswitch::hw::StreamSpec spec;
+    if (!probe.contains("streams") || !probe["streams"].is_array()) return spec;
+    for (const auto &stream : probe["streams"]) {
+        if (stream.value("type", std::string()) != "video") continue;
+        spec.codec = stream.value("codec", std::string());
+        spec.width = stream.value("width", 0);
+        spec.height = stream.value("height", 0);
+        spec.bit_depth = 8;
+        spec.chroma = "420";
+        break;
+    }
+    return spec;
+}
+
+double duration_from_probe(const json &probe) {
+    if (!probe.contains("durationSeconds") || probe["durationSeconds"].is_null()) return 0;
+    try {
+        return probe["durationSeconds"].get<double>();
+    } catch (...) {
+        return 0;
+    }
+}
+
+void pin_parallel_scene_devices(visual::SceneRequest &ref, visual::SceneRequest &foreign, const std::string &hw_mode,
+                                const audioswitch::hw::StreamSpec &ref_spec,
+                                const audioswitch::hw::StreamSpec &foreign_spec) {
+    if (hw_mode == "cpu") return;
+    audioswitch::hw::load_cache();
+    const auto caps = audioswitch::hw::current_caps();
+    std::string dgpu;
+    std::string igpu;
+    for (const auto &item : caps.adapters) {
+        if (!item.info.usable) continue;
+        if (item.info.role == "high_performance" && dgpu.empty()) dgpu = item.info.key;
+        else if (item.info.role == "minimum_power" && igpu.empty()) igpu = item.info.key;
+    }
+    auto assign_gpu = [](visual::SceneRequest &req, const std::string &key) {
+        req.gpu_adapter = key;
+        req.hwaccel = "gpu";
+    };
+    auto assign_cpu = [](visual::SceneRequest &req) {
+        req.gpu_adapter.clear();
+        req.hwaccel = "cpu";
+    };
+    auto supports = [&](const std::string &key, const audioswitch::hw::StreamSpec &spec) {
+        if (spec.codec.empty()) return !key.empty();
+        return adapter_supports_spec(caps, key, spec);
+    };
+    const std::string preferred = ref.gpu_adapter;
+    if (!dgpu.empty() && !igpu.empty() && dgpu != igpu) {
+        std::string ref_key = preferred.empty() ? dgpu : preferred;
+        if (!supports(ref_key, ref_spec)) {
+            const std::string alt = ref_key == dgpu ? igpu : dgpu;
+            ref_key = supports(alt, ref_spec) ? alt : std::string();
+        }
+        if (ref_key.empty()) assign_cpu(ref);
+        else assign_gpu(ref, ref_key);
+        const std::string foreign_key = ref_key == dgpu ? igpu : dgpu;
+        if (foreign_key.empty() || foreign_key == ref_key || !supports(foreign_key, foreign_spec)) assign_cpu(foreign);
+        else assign_gpu(foreign, foreign_key);
+        return;
+    }
+    const std::string only = !dgpu.empty() ? dgpu : igpu;
+    if (only.empty()) return;
+    const std::string ref_key = preferred.empty() ? only : preferred;
+    if (supports(ref_key, ref_spec)) assign_gpu(ref, ref_key);
+    else assign_cpu(ref);
+    assign_cpu(foreign);
+}
+
+struct WavJob {
+    tracks::Selected track;
+    std::string wav;
+    std::string error;
+    audio::Bounds bounds;
+};
+
+WavJob decode_and_bounds(const std::string &media, int stream_index, const std::string &wav, double db_threshold,
+                         const std::function<bool()> &cancel, const std::function<void(double)> &progress) {
+    WavJob out;
+    out.wav = wav;
+    audio::ExtractAudioRequest request{media, stream_index, audio::kDefaultRate, audio::kDefaultChannels, wav};
+    request.cancel = cancel;
+    request.progress = [&](double fraction) {
+        if (progress) progress(0.9 * std::clamp(fraction, 0.0, 1.0));
+    };
+    auto extracted = audio::extract_audio(request);
+    if (extracted.error == "cancelled") {
+        out.error = "cancelled";
+        return out;
+    }
+    if (!extracted.ok) {
+        out.error = extracted.error;
+        return out;
+    }
+    out.bounds = audio::audio_bounds(extracted.pcm, db_threshold, [&](double fraction) {
+        if (progress) progress(0.9 + 0.1 * std::clamp(fraction, 0.0, 1.0));
+    });
+    extracted.pcm.samples.clear();
+    extracted.pcm.samples.shrink_to_fit();
+    if (!out.bounds.found) out.error = "bounds_failed";
+    if (progress) progress(1.0);
+    return out;
+}
+
+int foreign_audio_workers(const JobConfig &config, int track_count) {
+    if (track_count <= 1 || config.low_memory || pipeline_serial()) return 1;
+    int cap = 2;
+    if (config.max_workers > 0) cap = std::max(1, std::min(cap, config.max_workers));
+    return std::max(1, std::min(track_count, cap));
+}
+
+json append_uniform_samples(const JobConfig &config, const temporal::AudioBounds &audio, json &anchors,
+                            const std::string &id, JobProgress &progress) {
+    if (config.uniform_interval <= 0) return json{{"ok", true}};
+    visual::UniformOptions uniform;
+    uniform.interval = config.uniform_interval;
+    uniform.match_threshold = config.uniform_match_threshold;
+    uniform.crop_center = config.uniform_crop_center;
+    uniform.min_variance = config.uniform_min_variance;
+    uniform.min_laplacian = config.uniform_min_blur;
+    uniform.min_edge_pixels = config.uniform_min_edges;
+    visual::AudioBounds bounds;
+    bounds.ref_start = audio.ref_start;
+    bounds.ref_end = audio.ref_end;
+    bounds.foreign_start = audio.foreign_start;
+    bounds.foreign_end = audio.foreign_end;
+    std::vector<std::pair<double, double>> existing;
+    for (const auto &item : anchors) existing.emplace_back(item["ref"].get<double>(), item["foreign"].get<double>());
+    auto sample_report = progress.range("sample_scenes", 55, 63);
+    auto sampled = visual::sample_uniform(config.ref, config.foreign, existing, bounds, uniform,
+                                          [&](double fraction) {
+                                              sample_report(fraction);
+                                              return !cancel_requested(id);
+                                          });
+    if (sampled.error == "cancelled") return failure("cancelled", "Cancelled");
+    if (!sampled.error.empty()) return failure("extract_failed", sampled.error);
+    for (const auto &pair : sampled.pairs) {
+        anchors.push_back({{"ref", pair.ref_time},
+                           {"foreign", pair.foreign_time},
+                           {"origin", "visual"},
+                           {"refFrame", pair.ref_name},
+                           {"foreignFrame", pair.foreign_name},
+                           {"score", pair.score}});
+    }
+    return json{{"ok", true}};
+}
+
+void merge_scene_frames(visual::SceneResult &into, visual::SceneResult &part) {
+    if (part.frames.empty()) return;
+    if (into.frames.empty()) {
+        if (into.hw_backend.empty() || into.hw_backend == "cpu") {
+            into.hw_backend = part.hw_backend;
+            into.hw_adapter = part.hw_adapter;
+            into.hw_reason = part.hw_reason;
+        }
+        if (into.duration <= 0) into.duration = part.duration;
+        into.frames = std::move(part.frames);
+        return;
+    }
+    if (into.duration <= 0) into.duration = part.duration;
+    into.frames.reserve(into.frames.size() + part.frames.size());
+    for (auto &frame : part.frames) into.frames.push_back(std::move(frame));
+    std::sort(into.frames.begin(), into.frames.end(),
+              [](const visual::SceneFrame &a, const visual::SceneFrame &b) { return a.time < b.time; });
+    std::vector<visual::SceneFrame> unique;
+    unique.reserve(into.frames.size());
+    for (auto &frame : into.frames) {
+        if (!unique.empty() && std::fabs(frame.time - unique.back().time) < 0.04) continue;
+        unique.push_back(std::move(frame));
+    }
+    for (size_t i = 0; i < unique.size(); ++i) unique[i].number = static_cast<int>(i) + 1;
+    into.frames = std::move(unique);
+}
+
 json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio, json &stats,
-                    const std::string &id, JobProgress &progress) {
+                    const std::string &id, JobProgress &progress, const json &ref_probe, const json &foreign_probe,
+                    std::atomic<bool> *cpu_free) {
     visual::SceneRequest ref_request;
     visual::SceneRequest foreign_request;
     visual::MatchOptions options;
@@ -309,20 +582,141 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     options.keep_aspect = config.keep_aspect;
     ref_request.keep_aspect = foreign_request.keep_aspect = options.keep_aspect;
     ref_request.with_detail = options.similarity_threshold >= 0;
-    auto scene_progress = [&](const char *step, double from, double to) {
-        return [&, report = progress.range(step, from, to)](double fraction) {
-            report(fraction);
+    const auto ref_spec = video_spec_from_probe(ref_probe);
+    const auto foreign_spec = video_spec_from_probe(foreign_probe);
+    pin_parallel_scene_devices(ref_request, foreign_request, hw_mode, ref_spec, foreign_spec);
+    progress.activity("scenes_ref", "scenes_ref", 0);
+    progress.activity("scenes_foreign", "scenes_foreign", 0);
+    progress.report("scenes", 20);
+    std::atomic<double> ref_frac{0};
+    std::atomic<double> foreign_frac{0};
+    std::mutex report_mu;
+    auto tick = [&] {
+        std::lock_guard<std::mutex> lock(report_mu);
+        progress.activity("scenes_ref", "scenes_ref", 100.0 * ref_frac.load());
+        progress.activity("scenes_foreign", "scenes_foreign", 100.0 * foreign_frac.load());
+        progress.report("scenes", 20.0 + 12.0 * (ref_frac.load() + foreign_frac.load()));
+    };
+    auto make_prog = [&](std::atomic<double> *slot) {
+        return [slot, &tick, &id](double fraction) {
+            double current = slot->load();
+            while (fraction > current && !slot->compare_exchange_weak(current, fraction)) {
+            }
+            tick();
             return !cancel_requested(id);
         };
     };
-    auto ref = visual::extract_scene_frames(ref_request, scene_progress("scenes_ref", 20, 32));
-    if (ref.error == "cancelled") return failure("cancelled", "Cancelled");
+    visual::SceneResult ref;
+    visual::SceneResult foreign;
+    const bool serial = scene_extract_serial();
+    log_job(diag::Level::Info, "matching", "Scene extract devices", config,
+            {{"refAdapter", ref_request.gpu_adapter},
+             {"foreignAdapter", foreign_request.gpu_adapter},
+             {"refHw", ref_request.hwaccel},
+             {"refCodec", ref_spec.codec},
+             {"foreignHw", foreign_request.hwaccel},
+             {"foreignCodec", foreign_spec.codec},
+             {"serial", serial}});
+    std::atomic<double> gpu_end{0};
+    ref_request.end_limit = serial ? nullptr : &gpu_end;
+    if (serial) {
+        ref = visual::extract_scene_frames(ref_request, make_prog(&ref_frac));
+        if (ref.error == "cancelled") return failure("cancelled", "Cancelled");
+        if (!ref.error.empty()) return failure("extract_failed", ref.error);
+        foreign = visual::extract_scene_frames(foreign_request, make_prog(&foreign_frac));
+    } else {
+        std::atomic<bool> gpu_done{false};
+        std::thread ref_thread([&] {
+            ref = visual::extract_scene_frames(ref_request, make_prog(&ref_frac));
+            gpu_done = true;
+        });
+        foreign = visual::extract_scene_frames(foreign_request, make_prog(&foreign_frac));
+        foreign_frac.store(1.0);
+        tick();
+        const double duration = duration_from_probe(ref_probe);
+        auto wait_cpu = [&] {
+            if (!cpu_free) return;
+            while (!cpu_free->load() && !gpu_done.load() && !cancel_requested(id)) {
+                if (ref_frac.load() >= 0.92) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+        };
+        wait_cpu();
+        visual::SceneResult intel_part;
+        visual::SceneResult cpu_part;
+        visual::SceneRequest intel_req;
+        visual::SceneRequest cpu_req;
+        std::thread intel_thread;
+        std::thread cpu_thread;
+        const double done = ref_frac.load();
+        if (!gpu_done.load() && !cancel_requested(id) && duration > 30.0 && done < 0.88) {
+            const double split = std::min(duration * 0.97, std::max(8.0, done * duration + 2.0));
+            if (split < duration * 0.88) {
+                gpu_end.store(split);
+                std::string igpu;
+                audioswitch::hw::load_cache();
+                const auto caps = audioswitch::hw::current_caps();
+                for (const auto &item : caps.adapters) {
+                    if (item.info.usable && item.info.role == "minimum_power" &&
+                        item.info.key != ref_request.gpu_adapter) {
+                        igpu = item.info.key;
+                        break;
+                    }
+                }
+                const bool intel_ok = adapter_supports_spec(caps, igpu, ref_spec);
+                const double remaining = duration - split;
+                const double mid = intel_ok && remaining > 20.0 ? split + remaining * 0.5 : duration;
+                log_job(diag::Level::Info, "matching", "Joining remaining reference decode", config,
+                        {{"splitSeconds", split},
+                         {"durationSeconds", duration},
+                         {"refFrac", done},
+                         {"intelAdapter", intel_ok ? igpu : std::string()},
+                         {"cpuHelp", true}});
+                if (intel_ok && remaining > 20.0) {
+                    intel_req = ref_request;
+                    intel_req.end_limit = nullptr;
+                    intel_req.start_time = std::max(0.0, split - 1.2);
+                    intel_req.end_time = mid + 0.8;
+                    intel_req.hwaccel = "gpu";
+                    intel_req.gpu_adapter = igpu;
+                    intel_req.require_gpu = false;
+                    intel_thread = std::thread(
+                        [&] { intel_part = visual::extract_scene_frames(intel_req, make_prog(&ref_frac)); });
+                }
+                cpu_req = ref_request;
+                cpu_req.end_limit = nullptr;
+                cpu_req.start_time = std::max(0.0, (intel_ok && remaining > 20.0 ? mid : split) - 1.2);
+                cpu_req.end_time = 0;
+                cpu_req.hwaccel = "cpu";
+                cpu_req.gpu_adapter.clear();
+                cpu_req.require_gpu = false;
+                cpu_thread = std::thread([&] { cpu_part = visual::extract_scene_frames(cpu_req, make_prog(&ref_frac)); });
+            }
+        }
+        ref_thread.join();
+        if (intel_thread.joinable()) intel_thread.join();
+        if (cpu_thread.joinable()) cpu_thread.join();
+        if (intel_part.error == "cancelled" || cpu_part.error == "cancelled") {
+            return failure("cancelled", "Cancelled");
+        }
+        if (!intel_part.error.empty()) return failure("extract_failed", intel_part.error);
+        if (!cpu_part.error.empty()) return failure("extract_failed", cpu_part.error);
+        merge_scene_frames(ref, intel_part);
+        merge_scene_frames(ref, cpu_part);
+    }
+    ref_frac.store(1.0);
+    foreign_frac.store(std::max(1.0, foreign_frac.load()));
+    tick();
+    if (ref.error == "cancelled" || foreign.error == "cancelled") return failure("cancelled", "Cancelled");
     if (!ref.error.empty()) return failure("extract_failed", ref.error);
-    auto foreign = visual::extract_scene_frames(foreign_request, scene_progress("scenes_foreign", 32, 44));
-    if (foreign.error == "cancelled") return failure("cancelled", "Cancelled");
     if (!foreign.error.empty()) return failure("extract_failed", foreign.error);
+    if (ref.frames.empty()) return failure("extract_failed", "Frame extraction yielded zero frames or timestamps");
     options.ref_duration = ref.duration;
-    options.progress = scene_progress("compare_scenes", 44, config.uniform_interval > 0 ? 55 : 63);
+    auto compare_report = progress.range("compare_scenes", 44, config.uniform_interval > 0 ? 55 : 63);
+    options.progress = [&](double fraction) {
+        compare_report(fraction);
+        return !cancel_requested(id);
+    };
     auto matched = visual::find_anchors(ref.frames, foreign.frames, options);
     if (matched.error == "cancelled") return failure("cancelled", "Cancelled");
     stats = {{"refFrames", matched.stats.ref_frames},
@@ -353,28 +747,9 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
             push(pair.ref_time, pair.foreign_time, "visual", rf, ff, pair.score);
         }
     }
-    if (config.uniform_interval > 0) {
-        visual::UniformOptions uniform;
-        uniform.interval = config.uniform_interval;
-        uniform.match_threshold = config.uniform_match_threshold;
-        uniform.crop_center = config.uniform_crop_center;
-        uniform.min_variance = config.uniform_min_variance;
-        uniform.min_laplacian = config.uniform_min_blur;
-        uniform.min_edge_pixels = config.uniform_min_edges;
-        visual::AudioBounds bounds;
-        bounds.ref_start = audio.ref_start;
-        bounds.ref_end = audio.ref_end;
-        bounds.foreign_start = audio.foreign_start;
-        bounds.foreign_end = audio.foreign_end;
-        std::vector<std::pair<double, double>> existing;
-        for (const auto &item : anchors) existing.emplace_back(item["ref"].get<double>(), item["foreign"].get<double>());
-        auto sampled = visual::sample_uniform(config.ref, config.foreign, existing, bounds, uniform,
-                                              scene_progress("sample_scenes", 55, 63));
-        if (sampled.error == "cancelled") return failure("cancelled", "Cancelled");
-        if (!sampled.error.empty()) return failure("extract_failed", sampled.error);
-        for (const auto &pair : sampled.pairs) {
-            push(pair.ref_time, pair.foreign_time, "visual", pair.ref_name, pair.foreign_name, pair.score);
-        }
+    if (audio.ref_end > audio.ref_start && audio.foreign_end > audio.foreign_start) {
+        auto extra = append_uniform_samples(config, audio, anchors, id, progress);
+        if (extra.value("ok", false) != true) return extra;
     }
     return {{"ok", true}, {"anchors", std::move(anchors)}};
 }
@@ -606,82 +981,162 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     }
     clock.lap("prepare");
 
-    const double track_share = 17.0 / (foreign_tracks.size() + 1);
     const std::string ref_wav = join(work, "ref.wav");
-    audio::ExtractAudioRequest ref_extract{config.ref, ref_index, audio::kDefaultRate, audio::kDefaultChannels, ref_wav};
-    ref_extract.cancel = [&] { return cancel_requested(id); };
-    ref_extract.progress = progress.range("read_ref_audio", 3, 3 + track_share * 0.9);
-    auto extracted_ref = audio::extract_audio(ref_extract);
-    if (extracted_ref.error == "cancelled") return cancelled_result(id, config, checkpoint, "audio");
-    if (!extracted_ref.ok) return fail("extract_failed", extracted_ref.error, "audio");
-    auto scan_ref = progress.range("scan_ref_audio", 3 + track_share * 0.9, 3 + track_share);
-    const auto ref_bounds = audio::audio_bounds(extracted_ref.pcm, config.db_threshold, scan_ref);
-    extracted_ref.pcm.samples.clear();
-    extracted_ref.pcm.samples.shrink_to_fit();
-    if (!ref_bounds.found) return fail("bounds_failed", "Reference audio bounds not found", "audio");
-
     std::vector<std::pair<tracks::Selected, std::string>> foreign_wavs;
     temporal::AudioBounds audio_bounds;
-    audio_bounds.ref_start = ref_bounds.start;
-    audio_bounds.ref_end = ref_bounds.end;
-    int track_n = 0;
-    for (const auto &track : foreign_tracks) {
-        const std::string wav = join(work, "foreign-" + std::to_string(track_n++) + ".wav");
-        audio::ExtractAudioRequest foreign_extract{config.foreign, track.stream_index, audio::kDefaultRate,
-                                                  audio::kDefaultChannels, wav};
-        foreign_extract.cancel = [&] { return cancel_requested(id); };
-        const double track_start = 3 + track_share * track_n;
-        foreign_extract.progress = progress.range("read_foreign_audio", track_start, track_start + track_share * 0.9);
-        auto extracted = audio::extract_audio(foreign_extract);
-        if (extracted.error == "cancelled") return cancelled_result(id, config, checkpoint, "audio");
-        if (!extracted.ok) return fail("extract_failed", extracted.error, "audio");
-        auto scan_foreign = progress.range("scan_foreign_audio", track_start + track_share * 0.9, track_start + track_share);
-        const auto bounds = audio::audio_bounds(extracted.pcm, config.db_threshold, scan_foreign);
-        if (!bounds.found) return fail("bounds_failed", "Foreign audio bounds not found", "audio");
-        if (foreign_wavs.empty()) {
-            audio_bounds.foreign_start = bounds.start;
-            audio_bounds.foreign_end = bounds.end;
-        }
-        foreign_wavs.emplace_back(track, wav);
-    }
-    if (auto halt = halt_if_requested(id, config, checkpoint, "audio"); halt.contains("status")) return halt;
-    clock.lap("audio");
-
     json anchors = json::array();
     json stats;
-    if (skip_matching && checkpoint.contains("anchors") && checkpoint["anchors"].is_array() &&
-        !checkpoint["anchors"].empty()) {
+    const bool resume_matching = skip_matching && checkpoint.contains("anchors") && checkpoint["anchors"].is_array() &&
+                                 !checkpoint["anchors"].empty();
+    std::string cache_key;
+    bool cache_hit = false;
+    if (resume_matching) {
         anchors = checkpoint["anchors"];
         checkpoint["cache"] = "resume";
     } else {
         if (cancel_requested(id)) return cancelled_result(id, config, checkpoint, "matching");
-        progress.report("load_anchors", 20);
-        const std::string cache_key = config.use_cache ? cache::cache_key(config) : std::string();
+        cache_key = config.use_cache ? cache::cache_key(config) : std::string();
         auto cached = cache::load_anchors(config, cache_key);
         if (cached.hit && !config.force_sync_only) {
             anchors = cached.anchors;
             checkpoint["cache"] = "hit";
-        } else {
-            if (config.max_workers > 0) {
-#ifdef _WIN32
-                // Orçamento global: FFmpeg/OpenCV herdado via variável de processo.
-                _putenv_s("OMP_NUM_THREADS", std::to_string(config.max_workers).c_str());
-#endif
-            }
-            auto found = visual_anchors(config, audio_bounds, stats, id, progress);
-            if (found["ok"] != true) {
-                const auto code = found["error"]["code"].get<std::string>();
-                if (code == "cancelled") return cancelled_result(id, config, checkpoint, "matching");
-                return fail(code.c_str(), found["error"]["message"].get<std::string>(), "matching");
-            }
-            anchors = found["anchors"];
-            if (stats.contains("hw")) checkpoint["hw"] = stats["hw"];
-            std::string cache_error;
-            if (config.use_cache && !cache::save_anchors(config, cache_key, anchors, cache_error)) {
-                warnings.push_back({{"code", "cache_write_failed"}, {"message", cache_error}});
-            }
-            checkpoint["cache"] = "miss";
+            cache_hit = true;
         }
+    }
+    const bool run_visual = !resume_matching && !cache_hit;
+    if (run_visual && config.max_workers > 0) {
+#ifdef _WIN32
+        _putenv_s("OMP_NUM_THREADS", std::to_string(config.max_workers).c_str());
+#endif
+    }
+
+    json found;
+    std::thread visual_thread;
+    std::atomic<bool> audio_done{false};
+    const bool overlap = run_visual && !pipeline_serial();
+    if (overlap) {
+        log_job(diag::Level::Info, "audio", "Overlapping audio extract with scene matching", config,
+                {{"foreignTracks", static_cast<int>(foreign_tracks.size())},
+                 {"audioWorkers", foreign_audio_workers(config, static_cast<int>(foreign_tracks.size()))}});
+        visual_thread = std::thread([&] {
+            temporal::AudioBounds pending;
+            found = visual_anchors(config, pending, stats, id, progress, ref_probe, foreign_probe, &audio_done);
+        });
+    }
+
+    const int units = static_cast<int>(foreign_tracks.size()) + 1;
+    std::vector<double> unit_frac(static_cast<size_t>(units), 0.0);
+    std::mutex frac_mu;
+    auto tick_audio = [&](int unit, double fraction) {
+        std::lock_guard<std::mutex> lock(frac_mu);
+        unit_frac[static_cast<size_t>(unit)] = std::clamp(fraction, 0.0, 1.0);
+        double sum = 0;
+        for (double value : unit_frac) sum += value;
+        const double audio_pct = 100.0 * sum / static_cast<double>(units);
+        progress.activity("audio", "audio", audio_pct);
+        progress.report("audio", 3.0 + 17.0 * sum / static_cast<double>(units));
+    };
+    auto cancel_fn = [&] { return cancel_requested(id); };
+
+    WavJob ref_job;
+    std::thread ref_thread([&] {
+        ref_job = decode_and_bounds(config.ref, ref_index, ref_wav, config.db_threshold, cancel_fn,
+                                    [&](double fraction) { tick_audio(0, fraction); });
+    });
+    std::vector<WavJob> foreign_jobs(foreign_tracks.size());
+    const int workers = foreign_audio_workers(config, static_cast<int>(foreign_tracks.size()));
+    std::atomic<int> next_track{0};
+    std::vector<std::thread> pool;
+    pool.reserve(static_cast<size_t>(workers));
+    for (int w = 0; w < workers; ++w) {
+        pool.emplace_back([&] {
+            for (;;) {
+                const int i = next_track.fetch_add(1);
+                if (i >= static_cast<int>(foreign_tracks.size())) break;
+                const std::string wav = join(work, "foreign-" + std::to_string(i) + ".wav");
+                auto job = decode_and_bounds(config.foreign, foreign_tracks[static_cast<size_t>(i)].stream_index, wav,
+                                             config.db_threshold, cancel_fn,
+                                             [&, i](double fraction) { tick_audio(i + 1, fraction); });
+                job.track = foreign_tracks[static_cast<size_t>(i)];
+                foreign_jobs[static_cast<size_t>(i)] = std::move(job);
+            }
+        });
+    }
+    ref_thread.join();
+    for (auto &worker : pool) worker.join();
+    audio_done.store(true);
+
+    auto join_visual = [&] {
+        if (visual_thread.joinable()) visual_thread.join();
+    };
+    if (ref_job.error == "cancelled") {
+        join_visual();
+        return cancelled_result(id, config, checkpoint, "audio");
+    }
+    if (!ref_job.error.empty()) {
+        join_visual();
+        if (ref_job.error == "bounds_failed") return fail("bounds_failed", "Reference audio bounds not found", "audio");
+        return fail("extract_failed", ref_job.error, "audio");
+    }
+    audio_bounds.ref_start = ref_job.bounds.start;
+    audio_bounds.ref_end = ref_job.bounds.end;
+    for (size_t i = 0; i < foreign_jobs.size(); ++i) {
+        auto &job = foreign_jobs[i];
+        if (job.error == "cancelled") {
+            join_visual();
+            return cancelled_result(id, config, checkpoint, "audio");
+        }
+        if (!job.error.empty()) {
+            join_visual();
+            if (job.error == "bounds_failed") return fail("bounds_failed", "Foreign audio bounds not found", "audio");
+            return fail("extract_failed", job.error, "audio");
+        }
+        if (i == 0) {
+            audio_bounds.foreign_start = job.bounds.start;
+            audio_bounds.foreign_end = job.bounds.end;
+        }
+        foreign_wavs.emplace_back(job.track, job.wav);
+    }
+    if (auto halt = halt_if_requested(id, config, checkpoint, "audio"); halt.contains("status")) {
+        join_visual();
+        return halt;
+    }
+    clock.lap("audio");
+
+    if (overlap) {
+        join_visual();
+        if (found["ok"] != true) {
+            const auto code = found["error"]["code"].get<std::string>();
+            if (code == "cancelled") return cancelled_result(id, config, checkpoint, "matching");
+            return fail(code.c_str(), found["error"]["message"].get<std::string>(), "matching");
+        }
+        anchors = found["anchors"];
+        if (stats.contains("hw")) checkpoint["hw"] = stats["hw"];
+        auto extra = append_uniform_samples(config, audio_bounds, anchors, id, progress);
+        if (extra.value("ok", false) != true) {
+            const auto code = extra["error"]["code"].get<std::string>();
+            if (code == "cancelled") return cancelled_result(id, config, checkpoint, "matching");
+            return fail(code.c_str(), extra["error"]["message"].get<std::string>(), "matching");
+        }
+        std::string cache_error;
+        if (config.use_cache && !cache::save_anchors(config, cache_key, anchors, cache_error)) {
+            warnings.push_back({{"code", "cache_write_failed"}, {"message", cache_error}});
+        }
+        checkpoint["cache"] = "miss";
+    } else if (run_visual) {
+        auto serial_found = visual_anchors(config, audio_bounds, stats, id, progress, ref_probe, foreign_probe, nullptr);
+        if (serial_found["ok"] != true) {
+            const auto code = serial_found["error"]["code"].get<std::string>();
+            if (code == "cancelled") return cancelled_result(id, config, checkpoint, "matching");
+            return fail(code.c_str(), serial_found["error"]["message"].get<std::string>(), "matching");
+        }
+        anchors = serial_found["anchors"];
+        if (stats.contains("hw")) checkpoint["hw"] = stats["hw"];
+        std::string cache_error;
+        if (config.use_cache && !cache::save_anchors(config, cache_key, anchors, cache_error)) {
+            warnings.push_back({{"code", "cache_write_failed"}, {"message", cache_error}});
+        }
+        checkpoint["cache"] = "miss";
     }
     if (!config.force_sync_points.empty()) {
         auto forced = temporal::parse_force_points(config.force_sync_points);
@@ -908,7 +1363,13 @@ json progress_snapshot() {
     std::lock_guard<std::mutex> lock(progress_mutex);
     json jobs = json::object();
     for (const auto &[id, sample] : active_progress) {
-        jobs[id] = {{"step", sample.step}, {"percent", sample.percent}};
+        json activities = json::array();
+        for (const auto &item : sample.activities) {
+            json row = {{"id", item.id}, {"step", item.step}, {"percent", item.percent}};
+            if (!item.detail.empty()) row["detail"] = item.detail;
+            activities.push_back(std::move(row));
+        }
+        jobs[id] = {{"step", sample.step}, {"percent", sample.percent}, {"activities", std::move(activities)}};
     }
     return {{"schemaVersion", 1}, {"ok", true}, {"progress", std::move(jobs)}};
 }

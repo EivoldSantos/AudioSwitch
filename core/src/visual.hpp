@@ -8,6 +8,7 @@
 // A parte pura (pHash, filtros, busca ancora-e-segue) nao depende de FFmpeg e e testada
 // isoladamente; a extracao de cenas (scene.cpp) usa libavfilter com o mesmo grafo do legado.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -98,6 +99,9 @@ struct SceneRequest {
     std::string hwaccel = "auto";
     std::string gpu_adapter;
     bool require_gpu = false;
+    double start_time = 0;     // segundos; 0 = do inicio
+    double end_time = 0;       // segundos; 0 = ate o EOF
+    std::atomic<double> *end_limit = nullptr;  // limite ao vivo (o produtor para ao atingir)
 };
 
 struct SceneResult {
