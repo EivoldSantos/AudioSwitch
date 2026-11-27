@@ -150,7 +150,15 @@ tr.selected { background: #332348; }
 .log-list .error { color: #ffb6c3; }
 .log-list .warning { color: #ffd18a; }
 progress { width: 6rem; }
-.queue-table progress { width: 10rem; }
+.queue-progress {
+  display: grid;
+  grid-template-columns: minmax(4rem, 10rem) auto;
+  align-items: center;
+  gap: .25rem .5rem;
+}
+.queue-progress progress { width: 100%; }
+.queue-progress-value { font-variant-numeric: tabular-nums; }
+.queue-progress-step { grid-column: 1 / -1; }
 .queue-table .name-link {
   background: transparent;
   border: 0;

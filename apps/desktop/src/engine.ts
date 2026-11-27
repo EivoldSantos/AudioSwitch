@@ -88,6 +88,11 @@ export async function listJobs(): Promise<Envelope> {
   return invoke<Envelope>("job_list");
 }
 
+export async function listJobProgress(): Promise<Envelope> {
+  if (!isTauri()) return unavailable("job_list");
+  return invoke<Envelope>("job_list", { progressOnly: true });
+}
+
 export async function jobStatus(id: string): Promise<Envelope> {
   if (!isTauri()) return unavailable("job_status");
   return invoke<Envelope>("job_status", { id });

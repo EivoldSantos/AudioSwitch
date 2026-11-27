@@ -2,14 +2,19 @@ import { useEffect, useState } from "react";
 import { cancelJob, deleteJob, pauseJob, resumeJob, retryJob } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
-import { fileName, HISTORY_STATUSES, stageProgress, type JobStatus, type QueueItem } from "../types";
+import { fileName, HISTORY_STATUSES, type JobStatus, type QueueItem } from "../types";
+import { useJobProgress } from "../job-progress";
 import { ConfirmJobDelete, Kebab } from "../widgets";
+
+const LIVE_JOB_STATUSES = new Set<JobStatus>(["queued", "analyzing", "rendering", "publishing", "cancelling"]);
 
 export function Queue() {
   const app = useApp();
   const copy = t(app.locale ?? "pt");
   const [menuId, setMenuId] = useState<string | null>(null);
   const [pending, setPending] = useState<QueueItem | null>(null);
+  const formatPercent = new Intl.NumberFormat(app.locale === "en" ? "en" : "pt-BR", { maximumFractionDigits: 1 });
+  const live = useJobProgress(app.queue.some((item) => item.native && LIVE_JOB_STATUSES.has(item.status)));
   const statusLabel: Record<JobStatus, string> = {
     draft: copy.queue.draft,
     queued: copy.queue.queued,
@@ -111,7 +116,10 @@ export function Queue() {
         </thead>
         <tbody>
           {native.map((item) => {
-            const pct = stageProgress(item.status, item.stage);
+            const sample = LIVE_JOB_STATUSES.has(item.status) ? live.get(item.id) : undefined;
+            const pct = sample?.percent ?? (item.status === "queued" ? 0 : null);
+            const step = item.status !== "cancelling" && sample && copy.queue.steps[sample.step];
+            const progressLabel = step || statusLabel[item.status];
             const waiting = item.status === "paused" && item.stage === "matching";
             return <tr key={item.id} data-queue-id={item.id} tabIndex={0}>
               <td>
@@ -119,8 +127,14 @@ export function Queue() {
                   {item.name || fileName(item.config.ref)}{waiting ? ` · ${copy.queue.waitingReview}` : ""}
                 </button>
               </td>
-              <td>{statusLabel[item.status]}{item.error ? ` — ${item.error}` : ""}</td>
-              <td>{pct === null ? <progress aria-label={copy.queue.progress} /> : <progress value={pct} max={100} aria-label={copy.queue.progress} />}</td>
+              <td>{sample && item.status === "queued" ? copy.queue.analyzing : statusLabel[item.status]}{item.error ? ` — ${item.error}` : ""}</td>
+              <td>
+                <div className="queue-progress">
+                  {item.status !== "paused" && <progress value={pct ?? undefined} max={100} aria-label={progressLabel} />}
+                  <span className="queue-progress-value">{pct === null ? "" : `${formatPercent.format(Math.floor(pct * 10) / 10)}%`}</span>
+                  <span className="muted queue-progress-step">{progressLabel}</span>
+                </div>
+              </td>
               <td className="kebab-cell">
                 <Kebab id={item.id} openId={menuId} setOpenId={setMenuId} label={copy.common.more}>
                   <button type="button" role="menuitem" onClick={() => openItem(item.id)}>{copy.queue.openJob}</button>

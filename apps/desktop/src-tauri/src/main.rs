@@ -243,7 +243,10 @@ fn store_open(app: AppHandle) -> Result<Value, String> {
 }
 
 #[tauri::command]
-fn job_list(app: AppHandle) -> Result<Value, String> {
+fn job_list(app: AppHandle, progress_only: Option<bool>) -> Result<Value, String> {
+    if progress_only == Some(true) {
+        return audioswitch_core::job_list(r#"{"progressOnly":true}"#);
+    }
     audioswitch_core::job_list(&json!({"path": db_path(&app)}).to_string())
 }
 
@@ -782,7 +785,12 @@ fn sidecar_is_valid(meta: &Value) -> bool {
         .iter()
         .filter_map(|clip| clip.get("duration").and_then(Value::as_f64))
         .sum();
-    (sum - duration).abs() < 0.05
+    if sum <= 0.0 {
+        return false;
+    }
+    // Concatenated H.264 GOPs run a little past each 10s window.
+    let slack = clips.len() as f64 * 3.0 + 0.5;
+    duration + 0.05 >= sum && duration <= sum + slack
 }
 
 fn preview_is_ready(path: &Path) -> bool {
@@ -992,11 +1000,22 @@ async fn generate_preview(
                 );
                 return Ok(value);
             }
+            let sidecar_path = format!("{}.json", path_str(&target.output));
+            let sidecar = preview_sidecar(&target.output);
             let _ = std::fs::remove_file(&target.progress);
             let _ = std::fs::remove_file(&target.output);
-            let _ = std::fs::remove_file(format!("{}.json", path_str(&target.output)));
+            let _ = std::fs::remove_file(&sidecar_path);
             let payload = if value["ok"] == true {
-                envelope_err("preview_failed", "Preview sidecar is missing")
+                envelope_err(
+                    "preview_failed",
+                    if sidecar_is_valid(&sidecar) {
+                        "Preview file is incomplete"
+                    } else if sidecar.get("clips").is_some() {
+                        "Preview metadata does not match the generated clips"
+                    } else {
+                        "Preview sidecar is missing"
+                    },
+                )
             } else {
                 value
             };
