@@ -41,6 +41,7 @@ struct MatchOptions {
     double ref_duration = 0.0;     // <= 0: janela infinita (como o legado sem duracao)
     double window_percent = 0.06;
     double follow_window_s = 10.0;
+    std::function<bool(double)> progress;
 };
 
 struct Pair {

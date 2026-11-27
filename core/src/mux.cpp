@@ -466,7 +466,8 @@ const char *muxer_name(const std::string &path) {
 
 bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_files,
            const std::vector<AddedTrack> &sub_files, const std::string &staging, const std::string &final_output,
-           bool clean_titles, bool skip_attachments, std::vector<std::string> &preservation, std::string &error) {
+           bool clean_titles, bool skip_attachments, std::vector<std::string> &preservation, std::string &error,
+           const std::function<void(double)> &progress = {}) {
     std::vector<CopyInput> inputs;
     CopyInput ref;
     if (!open_input(reference, ref.ctx, error)) return false;
@@ -544,11 +545,25 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
         error = "Cannot allocate packet";
         return false;
     }
-    for (auto &item : inputs) {
+    std::vector<double> sizes;
+    double total_size = 0;
+    if (progress) {
+        for (const auto &item : inputs) {
+            const double size = item.ctx->pb ? static_cast<double>(avio_size(item.ctx->pb)) : 0;
+            sizes.push_back(std::max(1.0, size));
+            total_size += sizes.back();
+        }
+    }
+    double copied = 0;
+    for (size_t file = 0; file < inputs.size(); ++file) {
+        auto &item = inputs[file];
         for (;;) {
             const int read_status = read_frame(item.ctx.get(), packet.get(), error);
             if (read_status == 0) break;
             if (read_status < 0) return false;
+            if (progress && packet->pos >= 0 && sizes[file] > 1) {
+                progress((copied + std::min<double>(packet->pos, sizes[file])) / total_size);
+            }
             const int in_index = packet->stream_index;
             if (in_index < 0 || in_index >= static_cast<int>(item.map.size()) || item.map[in_index] < 0) {
                 av_packet_unref(packet.get());
@@ -565,6 +580,10 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
                 error = "Mux write failed: " + av_message(status);
                 return false;
             }
+        }
+        if (progress) {
+            copied += sizes[file];
+            progress(copied / total_size);
         }
     }
     status = av_write_trailer(output.get());
@@ -605,7 +624,7 @@ std::string sidecar_ext(AVMediaType type, const std::string &codec) {
 }
 
 bool extract_one(const std::string &source, int index, const std::string &dest, const std::string &language,
-                 std::string &error) {
+                 std::string &error, const std::function<void(double)> &progress) {
     FormatPtr input;
     if (!open_input(source, input, error)) return false;
     if (index < 0 || index >= static_cast<int>(input->nb_streams)) {
@@ -643,10 +662,12 @@ bool extract_one(const std::string &source, int index, const std::string &dest, 
         error = "Cannot allocate packet";
         return false;
     }
+    const double size = progress && input->pb ? static_cast<double>(avio_size(input->pb)) : 0;
     for (;;) {
         const int read_status = read_frame(input.get(), packet.get(), error);
         if (read_status == 0) break;
         if (read_status < 0) return false;
+        if (progress && size > 0 && packet->pos >= 0) progress(packet->pos / size);
         if (packet->stream_index != index) {
             av_packet_unref(packet.get());
             continue;
@@ -763,27 +784,37 @@ MuxResult mux(const MuxRequest &request) {
             return result;
         }
         const int bitrate = parse_bitrate(request.bitrate);
+        if (request.progress && !encoded.empty()) request.progress("encode_audio", 0);
+        size_t index = 0;
         for (auto &track : encoded) {
             const std::string temp = track.path + ext;
             temps.push_back(temp);
             remove_file(temp);
             std::string error;
-            if (!encode_wav(track.path, temp, codec_id, bitrate, error)) {
+            if (!encode_wav(track.path, temp, codec_id, bitrate, error, [&](double fraction) {
+                    if (request.progress) request.progress("encode_audio", (index + fraction) / encoded.size());
+                })) {
                 cleanup_temps();
                 result.error_code = "encode_failed";
                 result.error = error;
                 return result;
             }
             track.path = temp;
+            ++index;
         }
     }
 
     const std::string staging = staging_path(request.output);
     remove_file(staging);
+    if (request.progress) request.progress("mux_streams", 0);
+    std::function<void(double)> remux_progress;
+    if (request.progress) {
+        remux_progress = [&](double fraction) { request.progress("mux_streams", fraction); };
+    }
     auto run_remux = [&](bool skip_attachments) {
         std::string error;
         const bool ok = remux(request.reference, encoded, request.subtitles, staging, request.output,
-                              request.clean_track_names, skip_attachments, result.preservation, error);
+                              request.clean_track_names, skip_attachments, result.preservation, error, remux_progress);
         if (!ok) result.error = error;
         return ok;
     };
@@ -823,6 +854,7 @@ MuxResult mux(const MuxRequest &request) {
         result.preservation.push_back("reentrancy_ok");
     }
 
+    if (request.progress) request.progress("publish", 0);
     result.inventory = inspect_media(staging);
     PublishRequest publish_request;
     publish_request.staging = staging;
@@ -888,7 +920,11 @@ ExtractSyncedResult extract_synced(const ExtractSyncedRequest &request) {
             const AVMediaType media = std::strcmp(type, "audio") == 0 ? AVMEDIA_TYPE_AUDIO : AVMEDIA_TYPE_SUBTITLE;
             const std::string dest = unique_sidecar(base, lang.empty() ? "und" : lang, sidecar_ext(media, codec));
             std::string error;
-            if (!extract_one(request.output_video, stream["index"].get<int>(), dest, lang, error)) {
+            if (!extract_one(request.output_video, stream["index"].get<int>(), dest, lang, error, [&](double fraction) {
+                    if (request.progress) {
+                        request.progress((result.files.size() + fraction) / (request.audio_count + request.subtitle_count));
+                    }
+                })) {
                 result.error_code = "extract_failed";
                 result.error = error;
                 return false;

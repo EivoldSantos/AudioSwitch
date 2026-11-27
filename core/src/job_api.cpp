@@ -86,6 +86,7 @@ extern "C" char *as_job_resume(const char *request_json) {
 extern "C" char *as_job_list(const char *request_json) {
     return guarded([&] {
         json request = parse_config(request_json);
+        if (request.value("progressOnly", false)) return job::progress_snapshot();
         if (request.contains("path")) {
             auto opened = store::open(request["path"].get<std::string>());
             if (!opened.ok) return failure("store_failed", opened.error);

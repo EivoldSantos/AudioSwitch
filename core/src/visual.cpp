@@ -150,7 +150,9 @@ std::vector<InitialMatch> anchor_and_follow(const std::vector<SceneFrame> &ref, 
     double anchor_ref = 0.0;
     double anchor_foreign = 0.0;
 
+    size_t processed = 0;
     for (const size_t ref_index : order) {
+        if (options.progress && !options.progress(static_cast<double>(processed++) / order.size())) return {};
         const SceneFrame &frame = ref[ref_index];
         if (frame.match.pixels.empty()) {
             ++skipped;
@@ -209,6 +211,7 @@ std::vector<InitialMatch> precise_matching(const std::vector<SceneFrame> &ref, c
     const double window = options.ref_duration > 0 ? options.ref_duration * options.window_percent : inf;
     std::vector<InitialMatch> matches;
     for (size_t r = 0; r < ref.size(); ++r) {
+        if (options.progress && !options.progress(static_cast<double>(r) / ref.size())) return {};
         const SceneFrame &frame = ref[r];
         if (frame.match.pixels.empty()) {
             ++skipped;
@@ -424,6 +427,10 @@ MatchResult find_anchors(const std::vector<SceneFrame> &ref, const std::vector<S
 
     const auto initial = options.precise ? precise_matching(ref, foreign, options, result.stats.skipped)
                                          : anchor_and_follow(ref, foreign, options, result.stats.skipped);
+    if (options.progress && !options.progress(1.0)) {
+        result.error = "cancelled";
+        return result;
+    }
     result.stats.initial_pairs = initial.size();
     if (initial.empty()) {
         result.error = "No initial matches found between reference and foreign frames. Cannot proceed.";

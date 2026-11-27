@@ -72,7 +72,8 @@ double pcm_duration(const Pcm &pcm) {
     return pcm.rate ? static_cast<double>(pcm.frames()) / pcm.rate : 0;
 }
 
-bool apply_atempo(const Pcm &in, double speed, Pcm &out, std::string &error) {
+bool apply_atempo(const Pcm &in, double speed, Pcm &out, std::string &error,
+                  const std::function<bool(double)> &progress = {}) {
     out.rate = in.rate;
     out.channels = in.channels;
     out.samples.clear();
@@ -203,6 +204,10 @@ bool apply_atempo(const Pcm &in, double speed, Pcm &out, std::string &error) {
         }
         if (!pull()) return false;
         sent += n;
+        if (progress && !progress(static_cast<double>(sent) / total)) {
+            error = "cancelled";
+            return false;
+        }
     }
     status = av_buffersrc_add_frame_flags(src, nullptr, 0);
     if (status < 0 && status != AVERROR_EOF) {
@@ -232,7 +237,8 @@ Pcm trim_or_pad(const Pcm &in, double target, bool &corrected) {
 
 bool process_segment(const Pcm &foreign, const SegmentSpec &spec, int index, bool first, bool last,
                      double first_adjust_ms, double last_adjust_ms, int max_iterations,
-                     double target_precision_ms, SegmentReport &report, Pcm &out, std::string &error) {
+                     double target_precision_ms, SegmentReport &report, Pcm &out, std::string &error,
+                     const std::function<bool(double)> &progress) {
     double start = spec.foreign_start;
     double end = spec.foreign_end;
     double prepend = 0;
@@ -270,7 +276,9 @@ bool process_segment(const Pcm &foreign, const SegmentSpec &spec, int index, boo
     const double precision = target_precision_ms / 1000.0;
     for (int iter = 0; iter < max_iterations; ++iter) {
         Pcm processed;
-        if (!apply_atempo(sliced, speed, processed, error)) return false;
+        if (!apply_atempo(sliced, speed, processed, error, [&](double fraction) {
+                return !progress || progress((iter + fraction) / max_iterations);
+            })) return false;
         const double duration = pcm_duration(processed);
         const double diff = duration - target;
         report.iterations = iter + 1;
@@ -533,6 +541,11 @@ SyncResult sync_audio(const SyncRequest &request) {
     concatenated.rate = foreign.rate;
     concatenated.channels = foreign.channels;
     const int n = static_cast<int>(request.anchors.size()) - 1;
+    double total = 0;
+    for (int i = 0; i < n; ++i) {
+        total += std::max(0.0, request.anchors[i + 1].second - request.anchors[i].second);
+    }
+    double processed = 0;
     for (int i = 0; i < n; ++i) {
         if (request.cancel && request.cancel()) {
             result.error = "cancelled";
@@ -545,11 +558,18 @@ SyncResult sync_audio(const SyncRequest &request) {
         spec.foreign_end = request.anchors[i + 1].second;
         SegmentReport report;
         Pcm piece;
+        const double span = std::max(0.0, spec.foreign_end - spec.foreign_start);
+        auto report_progress = [&](double fraction) {
+            if (request.progress && total > 0) request.progress((processed + span * fraction) / total * 0.98);
+            return !request.cancel || !request.cancel();
+        };
         if (!process_segment(foreign, spec, i + 1, i == 0, i + 1 == n, request.first_adjust_ms,
                              request.last_adjust_ms, request.max_iterations, request.target_precision_ms, report,
-                             piece, result.error)) {
+                             piece, result.error, report_progress)) {
             return result;
         }
+        report_progress(1.0);
+        processed += span;
         result.segments.push_back(report);
         append_pcm(concatenated, piece);
     }
@@ -565,6 +585,7 @@ SyncResult sync_audio(const SyncRequest &request) {
     result.duration = pcm_duration(final_pcm);
     result.samples = final_pcm.frames();
     if (!request.output.empty() && !write_wav(request.output, final_pcm, result.error)) return result;
+    if (request.progress) request.progress(1.0);
     result.ok = true;
     return result;
 }
@@ -656,6 +677,15 @@ ExtractSubtitlesResult extract_subtitles(const ExtractSubtitlesRequest &request)
         if (read_status < 0) {
             result.error = "Read failed: " + av_message(read_status);
             return result;
+        }
+        if (request.progress && input->duration > 0 && packet->stream_index >= 0 &&
+            static_cast<unsigned>(packet->stream_index) < input->nb_streams) {
+            const int64_t ts = packet->dts != AV_NOPTS_VALUE ? packet->dts : packet->pts;
+            if (ts != AV_NOPTS_VALUE) {
+                const double seconds = ts * av_q2d(input->streams[packet->stream_index]->time_base);
+                const double start = input->start_time == AV_NOPTS_VALUE ? 0 : input->start_time / double(AV_TIME_BASE);
+                request.progress((seconds - start) / (input->duration / double(AV_TIME_BASE)) * 0.98);
+            }
         }
         Pending *item = find_pending(packet->stream_index);
         if (!item) {

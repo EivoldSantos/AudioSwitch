@@ -4,6 +4,7 @@
 // (limiar dBFS, normalizacao por dtype, primeiro/ultimo sample acima do limiar).
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,7 @@ struct Bounds {
 
 bool read_wav(const std::string &path, Pcm &pcm, std::string &error);
 bool write_wav(const std::string &path, const Pcm &pcm, std::string &error);
-Bounds audio_bounds(const Pcm &pcm, double threshold_db);
+Bounds audio_bounds(const Pcm &pcm, double threshold_db, const std::function<void(double)> &progress = {});
 Bounds audio_bounds_file(const std::string &path, double threshold_db);
 
 const int kDefaultRate = 48000;

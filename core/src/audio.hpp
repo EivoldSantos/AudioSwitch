@@ -60,6 +60,7 @@ struct SyncRequest {
     int max_iterations = 3;
     double target_precision_ms = 5;
     std::function<bool()> cancel;
+    std::function<void(double)> progress;
 };
 
 struct SyncResult {
@@ -93,6 +94,7 @@ struct ExtractSubtitlesRequest {
     std::vector<std::pair<double, double>> anchors;
     bool remap = true;
     std::function<bool()> cancel;
+    std::function<void(double)> progress;
 };
 
 struct ExtractSubtitlesResult {

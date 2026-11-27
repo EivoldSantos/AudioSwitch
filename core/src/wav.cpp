@@ -183,7 +183,7 @@ bool read_wav(const std::string &path, Pcm &pcm, std::string &error) {
     return true;
 }
 
-Bounds audio_bounds(const Pcm &pcm, double threshold_db) {
+Bounds audio_bounds(const Pcm &pcm, double threshold_db, const std::function<void(double)> &progress) {
     Bounds out;
     out.rate = pcm.rate;
     out.channels = pcm.channels;
@@ -197,6 +197,7 @@ Bounds audio_bounds(const Pcm &pcm, double threshold_db) {
     int64_t first = -1;
     int64_t last = -1;
     for (int64_t i = 0; i < frames; ++i) {
+        if (progress && (i % 16384 == 0)) progress(static_cast<double>(i) / frames);
         double peak = 0;
         for (int c = 0; c < pcm.channels; ++c) {
             peak = std::max(peak, std::fabs(static_cast<double>(pcm.samples[i * pcm.channels + c]) / scale));

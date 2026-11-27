@@ -32,6 +32,7 @@ struct MuxRequest {
     bool clean_track_names = false;
     bool verify_reentrancy = false;
     std::function<bool()> cancel;
+    std::function<void(const char *, double)> progress;
 };
 
 struct ExtractSyncedRequest {
@@ -39,6 +40,7 @@ struct ExtractSyncedRequest {
     std::string reference;
     int audio_count = 0;
     int subtitle_count = 0;
+    std::function<void(double)> progress;
 };
 
 struct ExtractedFile {
