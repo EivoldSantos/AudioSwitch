@@ -127,6 +127,9 @@ char *as_job_enqueue(const char *request_json);
 /* Remove a job from the SQLite queue. Request: {id, path?}. Running work is cancelled and not rewritten. */
 char *as_job_delete(const char *request_json);
 
+/* Delete every job row. Request: {path?}. In-flight workers are cancelled and cannot rewrite. */
+char *as_store_purge(const char *request_json);
+
 /* Atomically claim a queued job for a worker. Request: {id, path?}. */
 char *as_job_claim(const char *request_json);
 

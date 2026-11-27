@@ -245,6 +245,35 @@ static void test_store_remove() {
     fs::remove_all(root);
 }
 
+static void test_store_purge() {
+    const fs::path root = fs::temp_directory_path() / "audioswitch_jobs_purge";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const auto db = (root / "jobs.db").string();
+    auto opened = store::open(db);
+    CHECK(opened.ok);
+    store::JobRow first;
+    first.id = "keep-out";
+    first.status = "completed";
+    first.config = "{}";
+    store::JobRow second;
+    second.id = "also-out";
+    second.status = "queued";
+    second.config = "{}";
+    std::string error;
+    CHECK(store::upsert(first, error));
+    CHECK(store::upsert(second, error));
+    CHECK(store::list().size() == 2);
+    CHECK(store::purge(error));
+    CHECK(store::list().empty());
+    first.status = "queued";
+    CHECK(store::upsert(first, error));
+    CHECK(!store::load("keep-out", first));
+    CHECK(store::take_command("keep-out") == "cancel");
+    store::close();
+    fs::remove_all(root);
+}
+
 static void test_store_control() {
     store::request_command("job-a", "pause");
     CHECK(store::peek_command("job-a") == "pause");
@@ -285,6 +314,7 @@ int main() {
     test_cache_roundtrip();
     test_store_recover();
     test_store_remove();
+    test_store_purge();
     test_store_control();
     test_job_state();
     test_io_utf8();

@@ -31,6 +31,7 @@ extern "C" {
     fn as_job_save(request_json: *const c_char) -> *mut c_char;
     fn as_job_enqueue(request_json: *const c_char) -> *mut c_char;
     fn as_job_delete(request_json: *const c_char) -> *mut c_char;
+    fn as_store_purge(request_json: *const c_char) -> *mut c_char;
     fn as_job_claim(request_json: *const c_char) -> *mut c_char;
     fn as_job_transitions(request_json: *const c_char) -> *mut c_char;
 }
@@ -191,6 +192,11 @@ pub fn job_enqueue(request_json: &str) -> Result<serde_json::Value, String> {
 /// Remove a job from the SQLite queue (see `as_job_delete`).
 pub fn job_delete(request_json: &str) -> Result<serde_json::Value, String> {
     call_json(as_job_delete, request_json)
+}
+
+/// Delete every job row (see `as_store_purge`).
+pub fn store_purge(request_json: &str) -> Result<serde_json::Value, String> {
+    call_json(as_store_purge, request_json)
 }
 
 /// Atomically claim a queued job for a worker (see `as_job_claim`).

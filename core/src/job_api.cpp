@@ -159,6 +159,19 @@ extern "C" char *as_job_delete(const char *request_json) {
     });
 }
 
+extern "C" char *as_store_purge(const char *request_json) {
+    return guarded([&] {
+        json request = parse_config(request_json);
+        if (request.contains("path")) {
+            auto opened = store::open(request["path"].get<std::string>());
+            if (!opened.ok) return failure("store_failed", opened.error);
+        }
+        std::string error;
+        if (!store::purge(error)) return failure("store_failed", error);
+        return json{{"schemaVersion", 1}, {"ok", true}, {"purged", true}};
+    });
+}
+
 extern "C" char *as_job_claim(const char *request_json) {
     return guarded([&] {
         json request = parse_config(request_json);

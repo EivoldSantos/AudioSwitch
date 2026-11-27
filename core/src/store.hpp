@@ -34,6 +34,7 @@ void close();
 bool upsert(const JobRow &row, std::string &error);
 bool load(const std::string &id, JobRow &row);
 bool remove(const std::string &id, std::string &error);
+bool purge(std::string &error);
 std::vector<JobRow> list();
 std::vector<std::string> recover_interrupted();
 bool claim_queued(const std::string &id, std::string &error);
