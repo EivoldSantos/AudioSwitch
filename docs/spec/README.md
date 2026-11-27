@@ -19,6 +19,7 @@ Use este índice como entrada. Cada documento define um domínio, seu contrato e
 | [13 · Build e distribuição](13-build-e-distribuicao.md) | Toolchain, Windows, fontes e verificação de runtime |
 | [14 · Testes e paridade](14-testes-e-paridade.md) | Fixtures, comparação e critérios por nível |
 | [15 · Sequência de implementação](15-sequencia-de-implementacao.md) | Fases, dependências e gates |
+| [Aceleração de vídeo por GPU](aceleracao-gpu/README.md) | Decodificação, redimensionamento e comparação no matching, proxies de preview, política automática e fallback |
 | [RELEASE](../RELEASE.md) | Artefatos da fase 7 e matriz de aceite em Windows limpo |
 
 ## Fontes de verdade
