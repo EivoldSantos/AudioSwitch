@@ -112,15 +112,7 @@ O gate da fase 3 está fechado: arquivos separados de áudio e legenda têm dura
 
 O gate da fase 4 está fechado: preservação (capítulos, anexo, ordem, idiomas), falha recuperável em processo e commit seguro. O código do mkvmerge (Qt) não foi ligado; a rota Matroska é o muxer do libavformat, que neste baseline **preserva o anexo** (o fallback FFmpeg do oráculo falha, S2).
 
-**Casca da fase 6 (6a · UI sem o motor):** as telas da spec 11 estão no desktop. O probe, o rascunho e o pareamento SxxExx são reais. Analisar, enfileirar, pausar, player e revisão chamam comandos já nomeados e recebem `not_implemented`. Isto **não** fecha o gate da fase 6.
-
-| Item | Resultado |
-|---|---|
-| Navegação | Sidebar com Novo trabalho, Fila, Projetos, Histórico, Diagnóstico, Configurações e Licenças; pt/en no primeiro uso; modo simples/pro conserva o rascunho |
-| Assistente | Arquivos (ref/estrangeiro/legenda ou lote), faixas com probe, saída/opções (essenciais no simples, grupos da CLI no profissional), revisão com o primeiro erro em foco |
-| Local | `JobConfig` schemaVersion 1, projetos e rascunhos em `localStorage`, export/import JSON, colisão de destino, reordenar fila com Alt+↑/↓ |
-| Stub | `start_job`, `pause_job`, `resume_job`, `cancel_job`, `retry_job`, `approve_review`, `recalculate_review`, `generate_preview` devolvem `{ok:false, error:{code:"not_implemented"}}` |
-| Fora desta casca | Player com proxy, âncoras reais, SQLite, render e o gate “dois idiomas e fluxos completos” |
+**Casca da fase 6 (6a · UI sem o motor):** as telas da spec 11 existiam com stubs `not_implemented`. A 6b liga esses comandos ao motor.
 
 **Evidência da fase 5 (jobs: ABI, CLI compatível, lote, SQLite e cache):**
 
@@ -136,4 +128,19 @@ O gate da fase 4 está fechado: preservação (capítulos, anexo, ordem, idiomas
 
 O gate da fase 5 está fechado: Windows local processa lote, reinicia e recupera sem perder saída.
 
-A ligação da UI ao motor (6b) continua planejada.
+**Evidência da fase 6 (desktop: UI ligada ao motor, 6b):**
+
+| Item | Resultado |
+|---|---|
+| Fila nativa | `as_job_enqueue` grava `queued` no SQLite; o desktop despacha até `prefs.concurrency` jobs em worker; `job-event` atualiza a UI |
+| Pausa / retoma | `reviewBeforeRender` pausa após matching; `as_job_resume` relê âncoras do checkpoint (`cache: resume`); pause/cancel cooperativos nos estágios prepare/matching/audio/mux |
+| Preview | `as_preview` remux H.264/MPEG-4/MJPEG + áudio para MP4 `faststart` (sem libx264). CSP + `asset:` + `convertFileSrc` para o player WebView2 |
+| Diagnóstico | Âncoras/segmentos do checkpoint; editar/adicionar/excluir/desfazer; recalcular via `as_compute_segments`; aprovar chama resume |
+| i18n e teclado | pt/en nas sete telas (Configurações troca o idioma). Fila Alt+↑/↓ nos rascunhos. Diagnóstico: Espaço play/pause, setas buscam 2 s |
+| Testes | `audioswitch_jobs_tests` (incluindo `request_command`). `jobs_parity.py` pairing/skip/engine/job/recover/**pause** (enqueue → pause after matching → preview MP4 → resume publica) |
+| Build | CLI e `audioswitch.exe` release. CLI: 4 imports de sistema. Desktop: só DLLs do Windows (check-static-link) |
+| UI no Vite | Português e English conferidos com mouse nas telas Fila, Diagnóstico, Histórico e Configurações; atalhos do diagnóstico disparam sem erro |
+
+O gate da fase 6 está fechado: dois idiomas e os fluxos (enfileirar, pausar na revisão, preview MP4, retomar, cancelar) existem no motor e na UI. O player com proxy não foi exercido dentro do WebView2 nesta sessão — o Vite não chama o ABI; o remux MP4 foi validado pelo CLI nas fixtures `ref_plain`.
+
+A fase 7 (release portátil/instalador/CI) continua planejada.

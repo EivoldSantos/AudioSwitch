@@ -1,7 +1,7 @@
 """Paridade da fase 5 (jobs): lote SxxExx, skip/overwrite, mux real e recuperacao SQLite.
 
 Variaveis: as mesmas do harness e AUDIOSWITCH_CLI.
-Uso: python jobs_parity.py [--cases pairing,skip,engine,job,recover]
+Uso: python jobs_parity.py [--cases pairing,skip,engine,job,recover,pause]
 """
 from __future__ import annotations
 
@@ -204,6 +204,61 @@ def check_recover(cli: Path, tmp: Path) -> list[str]:
     return problems
 
 
+def check_pause_resume(cli: Path, tmp: Path) -> list[str]:
+    ref = FIXTURES / "ref_plain.mkv"
+    foreign = FIXTURES / "foreign_offset.mkv"
+    if not ref.is_file() or not foreign.is_file():
+        return ["fixtures ausentes (rode make_fixtures.py)"]
+    out = tmp / "pause" / "Show.S01E01.mkv"
+    out.parent.mkdir(parents=True)
+    db = tmp / "pause" / "jobs.db"
+    preview_out = tmp / "pause" / "preview.mp4"
+    queued = call(cli, "job-enqueue", "-", stdin=json.dumps({
+        "ref": str(ref),
+        "foreign": str(foreign),
+        "output": str(out),
+        "foreignLang": "por",
+        "noSubtitles": True,
+        "overwrite": True,
+        "reviewBeforeRender": True,
+        "dbPath": str(db),
+        "jobId": "pause-one",
+    }))
+    if queued.get("status") != "queued":
+        return [f"enqueue: {queued}"]
+    listed = call(cli, "job-list", "-", stdin=json.dumps({"path": str(db)}))
+    ids = [item.get("id") for item in listed.get("jobs") or []]
+    if "pause-one" not in ids:
+        return [f"job-list sem o enfileirado: {listed}"]
+    paused = call(cli, "job", "-", stdin=json.dumps({
+        "ref": str(ref),
+        "foreign": str(foreign),
+        "output": str(out),
+        "foreignLang": "por",
+        "noSubtitles": True,
+        "overwrite": True,
+        "reviewBeforeRender": True,
+        "dbPath": str(db),
+        "jobId": "pause-one",
+    }))
+    if paused.get("status") != "paused":
+        return [f"pause apos matching: {paused}"]
+    anchors = ((paused.get("checkpoint") or {}).get("anchors")) or []
+    if not anchors:
+        return [f"checkpoint sem ancoras: {paused}"]
+    preview = call(cli, "preview", "-", stdin=json.dumps({"path": str(ref), "output": str(preview_out)}))
+    if not preview.get("ok") or not preview_out.is_file():
+        return [f"preview: {preview}"]
+    resumed = call(cli, "job-resume", "-", stdin=json.dumps({"id": "pause-one", "path": str(db)}))
+    if resumed.get("status") != "completed":
+        return [f"resume: {resumed}"]
+    if resumed.get("cache") != "resume":
+        return [f"resume deveria pular matching: {resumed}"]
+    if not out.is_file():
+        return ["resume nao publicou a saida"]
+    return []
+
+
 def main() -> int:
     only = None
     if "--cases" in sys.argv:
@@ -218,6 +273,7 @@ def main() -> int:
             ("engine", check_engine_flag),
             ("job", check_real_job),
             ("recover", check_recover),
+            ("pause", check_pause_resume),
         ]
         for name, fn in checks:
             if only and name not in only:
