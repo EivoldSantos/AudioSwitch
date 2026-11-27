@@ -159,9 +159,22 @@ static void test_policy() {
     StreamSpec h264 = hevc;
     h264.codec = "h264";
     h264.bit_depth = 8;
-    auto cpu = decide(h264, auto_mode, caps, plugged);
+    auto hybrid = decide(h264, auto_mode, caps, plugged);
+    CHECK(hybrid.backend == Backend::D3D11va);
+    CHECK(hybrid.adapter_key == "10de:1c8d:00000000:00");
+
+    CapsSnapshot igpu_only;
+    igpu_only.adapters.push_back(fake_intel());
+    auto cpu = decide(h264, auto_mode, igpu_only, plugged);
     CHECK(cpu.backend == Backend::Cpu);
     CHECK(std::string(cpu.reason) == "heuristic");
+
+    HwOptions pinned;
+    pinned.mode = "auto";
+    pinned.adapter_key = "10de:1c8d:00000000:00";
+    auto pinned_gpu = decide(h264, pinned, caps, plugged);
+    CHECK(pinned_gpu.backend == Backend::D3D11va);
+    CHECK(std::string(pinned_gpu.reason) == "pinned_adapter");
 
     HwOptions force_cpu;
     force_cpu.mode = "cpu";
@@ -181,6 +194,18 @@ static void test_policy() {
     seek.seek_interval = 45;
     CHECK(decide(seek, auto_mode, caps, plugged).backend == Backend::Cpu);
 
+    StreamSpec mpeg4;
+    mpeg4.codec = "mpeg4";
+    mpeg4.bit_depth = 8;
+    mpeg4.chroma = "420";
+    mpeg4.width = 720;
+    mpeg4.height = 480;
+    HwOptions pin_intel;
+    pin_intel.mode = "gpu";
+    pin_intel.adapter_key = "8086:3e9b:00000000:00";
+    auto mpeg4_cpu = decide(mpeg4, pin_intel, caps, plugged);
+    CHECK(mpeg4_cpu.backend == Backend::Cpu);
+
     AdapterCaps quarantined = fake_nvidia();
     quarantined.quarantine.push_back({"hevc", "main10", "420", 10, "hd", "parity_failed", "now"});
     CapsSnapshot bad;
@@ -194,7 +219,8 @@ static void test_memory_budget() {
     const int balanced = extra_hw_frames_for(1920, 1080, 8, 3072, "balanced");
     CHECK(balanced >= 8 && balanced <= 48);
     const int maximum = extra_hw_frames_for(1920, 1080, 8, 3072, "max");
-    CHECK(maximum >= 8 && maximum <= 192);
+    CHECK(maximum >= 8 && maximum <= 100);
+    CHECK(maximum + 20 <= 127);
     CHECK(maximum > balanced);
     CHECK(decode_lookahead_for("light") == 0);
     CHECK(decode_lookahead_for("balanced") == 12);

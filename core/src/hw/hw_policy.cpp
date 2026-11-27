@@ -79,7 +79,8 @@ int extra_hw_frames_for(int width, int height, int bit_depth, int dedicated_mib,
     const int sample = bit_depth > 8 ? 2 : 1;
     const int bytes = std::max(1, aligned_w * aligned_h * 3 / 2 * sample);
     const double frac = budget == "max" ? 0.70 : 0.45;
-    const int cap = budget == "max" ? 192 : 48;
+    // DXVA addresses at most 127 surfaces; FFmpeg adds up to ~20 of its own for H.264/HEVC references.
+    const int cap = budget == "max" ? 100 : 48;
     const int64_t target = static_cast<int64_t>(std::max(256, dedicated_mib)) * 1024 * 1024 * frac;
     int extra = static_cast<int>(target / bytes) - 16;
     if (extra < 8) extra = 8;
@@ -189,6 +190,10 @@ Decision decide(const StreamSpec &spec, const HwOptions &options, const CapsSnap
     const double cpu_fps = measured_fps(*adapter, spec, "cpu");
     bool use_gpu = true;
     std::string why = "heuristic";
+    bool has_discrete = false;
+    for (const auto &item : caps.adapters) {
+        if (item.info.usable && !item.info.integrated) has_discrete = true;
+    }
     if (gpu_fps > 0 && cpu_fps > 0) {
         use_gpu = gpu_fps >= 0.9 * cpu_fps;
         why = use_gpu ? "measured" : "measured_slower";
@@ -202,7 +207,7 @@ Decision decide(const StreamSpec &spec, const HwOptions &options, const CapsSnap
         if (heavy) {
             use_gpu = true;
             why = "heuristic";
-        } else if (light1080 && cores >= 8) {
+        } else if (light1080 && cores >= 8 && !has_discrete) {
             use_gpu = false;
             why = "heuristic";
         } else {
@@ -213,6 +218,9 @@ Decision decide(const StreamSpec &spec, const HwOptions &options, const CapsSnap
     if (mode == "gpu") {
         use_gpu = true;
         why = "user_gpu";
+    } else if (!options.adapter_key.empty()) {
+        use_gpu = true;
+        why = "pinned_adapter";
     }
     if (!use_gpu) {
         out.reason = why;

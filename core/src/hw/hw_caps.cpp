@@ -132,6 +132,7 @@ json adapter_to_json(const AdapterCaps &adapter) {
             {"name", adapter.info.name},
             {"vendor", adapter.info.vendor},
             {"driver", adapter.info.driver},
+            {"luid", adapter.info.luid},
             {"dedicatedMiB", adapter.info.dedicated_mib},
             {"sharedMiB", adapter.info.shared_mib},
             {"role", adapter.info.role},
@@ -150,6 +151,7 @@ AdapterCaps adapter_from_json(const json &value) {
     adapter.info.name = value.value("name", "");
     adapter.info.vendor = value.value("vendor", "");
     adapter.info.driver = value.value("driver", "");
+    adapter.info.luid = value.value("luid", "");
     adapter.info.dedicated_mib = value.value("dedicatedMiB", 0);
     adapter.info.shared_mib = value.value("sharedMiB", 0);
     adapter.info.role = value.value("role", "");

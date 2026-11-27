@@ -34,6 +34,12 @@ const char *fault_env() {
     return value ? value : "";
 }
 
+void log_gpu_fallback(const char *cause, const std::string &adapter, int64_t frame) {
+    audioswitch::diag::emit(audioswitch::diag::Level::Warning, "hw", "gpu_fallback",
+                            "A decodificação na GPU parou; o restante do vídeo segue na CPU",
+                            {{"cause", cause ? cause : ""}, {"adapter", adapter}, {"frame", frame}});
+}
+
 bool fault_is(const char *name) {
     const char *env = fault_env();
     return env[0] && std::strcmp(env, name) == 0;
@@ -206,6 +212,9 @@ struct VideoDecoder::Impl {
     std::string reason;
     std::string adapter_name;
     bool session_held = false;
+    bool format_checked = false;
+    bool surfaces_rejected = false;
+    int extra_frames = 0;
     AVCodecParameters *par = nullptr;
     const AVCodec *codec = nullptr;
     AVRational time_base{};
@@ -286,7 +295,7 @@ bool VideoDecoder::open(AVStream *stream, const DecodeOptions &options, std::str
         return open_cpu();
     }
     const int limit = default_sessions(info, global_prefs());
-    if (!acquire_session(info.key, limit, options.require_gpu, 30000)) {
+    if (!acquire_session(info.key, limit, options.require_gpu || options.wait_session, 30000)) {
         impl_->reason = "busy";
         if (options.require_gpu) {
             error = "GPU session busy";
@@ -316,8 +325,10 @@ bool VideoDecoder::open(AVStream *stream, const DecodeOptions &options, std::str
         error.clear();
         return open_cpu();
     }
+    std::string budget = global_prefs().memory_budget;
+    if (const char *forced = std::getenv("AS_HW_MEMORY_BUDGET"); forced && forced[0]) budget = forced;
     const int requested = extra_hw_frames_for(impl_->par->width, impl_->par->height, bit_depth_of(impl_->par),
-                                              info.dedicated_mib, global_prefs().memory_budget);
+                                              info.dedicated_mib, budget);
     std::string local;
     int extra = requested;
     auto try_gpu = [&](int extra_frames) {
@@ -345,6 +356,7 @@ bool VideoDecoder::open(AVStream *stream, const DecodeOptions &options, std::str
         return open_cpu();
     }
     report_.extra_hw_frames = extra;
+    impl_->extra_frames = extra;
     if (impl_->sentinel_left > 0) {
         if (open_codec(impl_->cpu, impl_->codec, impl_->par, impl_->time_base, options.cpu_threads, nullptr, 0, local) < 0) {
             impl_->cpu.reset();
@@ -379,6 +391,7 @@ int VideoDecoder::receive(AVFrame *out) {
         impl_->fallbacks += 1;
         if (impl_->require_gpu) return AVERROR_INVALIDDATA;
         if (impl_->gpu_active) {
+            log_gpu_fallback("corrupt_frame", impl_->adapter_name, impl_->frames);
             impl_->gpu_active = false;
             impl_->gpu.reset();
             if (!impl_->cpu) {
@@ -389,6 +402,20 @@ int VideoDecoder::receive(AVFrame *out) {
             report_.reason = impl_->reason;
             report_.fallbacks = impl_->fallbacks;
             return AVERROR(EAGAIN);
+        }
+    }
+    if (impl_->gpu_active && !impl_->format_checked) {
+        impl_->format_checked = true;
+        if (decoded->format != AV_PIX_FMT_D3D11) {
+            impl_->surfaces_rejected = true;
+            impl_->reason = "fallback_runtime";
+            impl_->fallbacks += 1;
+            const char *name = av_get_pix_fmt_name(static_cast<AVPixelFormat>(decoded->format));
+            audioswitch::diag::emit(audioswitch::diag::Level::Warning, "hw", "hw_surfaces_rejected",
+                       "O driver recusou o pool de superfícies; o vídeo está sendo decodificado na CPU",
+                       {{"adapter", impl_->adapter_name},
+                        {"extraHwFrames", impl_->extra_frames},
+                        {"format", name ? name : ""}});
         }
     }
     if (impl_->gpu_active && decoded->format == AV_PIX_FMT_D3D11) {
@@ -408,6 +435,7 @@ int VideoDecoder::receive(AVFrame *out) {
         }
         std::string error;
         if (!convert_hw_frame(decoded.get(), impl_->target, out, error)) {
+            log_gpu_fallback(error.c_str(), impl_->adapter_name, impl_->frames);
             impl_->reason = "fallback_runtime";
             impl_->fallbacks += 1;
             report_.reason = impl_->reason;
@@ -454,7 +482,7 @@ int VideoDecoder::receive(AVFrame *out) {
     report_.sw_format = av_get_pix_fmt_name(impl_->target) ? av_get_pix_fmt_name(impl_->target) : "";
     report_.fallbacks = impl_->fallbacks;
     report_.reason = impl_->reason;
-    if (impl_->gpu_active) {
+    if (impl_->gpu_active && !impl_->surfaces_rejected) {
         report_.backend = Backend::D3D11va;
         report_.adapter_key = impl_->adapter_key;
         report_.adapter_name = impl_->adapter_name;

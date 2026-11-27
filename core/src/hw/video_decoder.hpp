@@ -15,6 +15,7 @@ struct DecodeOptions {
     std::string adapter_key;
     int cpu_threads = 0;
     bool require_gpu = false;
+    bool wait_session = false;
     bool skip_sentinel = false;
 };
 
