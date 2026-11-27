@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { Envelope, ProbeResult } from "./types";
 
@@ -11,8 +12,8 @@ function unavailable(action: string): Envelope {
     schemaVersion: 1,
     ok: false,
     error: {
-      code: "not_implemented",
-      message: `${action}: native engine is not wired yet`,
+      code: "not_tauri",
+      message: `${action}: desktop engine is only available inside the app`,
     },
   };
 }
@@ -45,7 +46,7 @@ export async function writeTextFile(path: string, contents: string): Promise<voi
 }
 
 export async function pickFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null> {
-  if (!isTauri()) return pickBrowser(false);
+  if (!isTauri()) return pickBrowser();
   const value = await open({ multiple: false, directory: false, filters });
   return typeof value === "string" ? value : null;
 }
@@ -62,8 +63,7 @@ export async function pickSave(defaultPath?: string): Promise<string | null> {
   return typeof value === "string" ? value : null;
 }
 
-function pickBrowser(folder: boolean): Promise<string | null> {
-  if (folder) return Promise.resolve(null);
+function pickBrowser(): Promise<string | null> {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -75,34 +75,104 @@ function pickBrowser(folder: boolean): Promise<string | null> {
   });
 }
 
-export async function startJob(_config: unknown): Promise<Envelope> {
-  return unavailable("start_job");
+export function previewUrl(path: string): string {
+  if (!isTauri() || !path) return "";
+  return convertFileSrc(path);
 }
 
-export async function pauseJob(_id: string): Promise<Envelope> {
-  return unavailable("pause_job");
+export async function listJobs(): Promise<Envelope> {
+  if (!isTauri()) return unavailable("job_list");
+  return invoke<Envelope>("job_list");
 }
 
-export async function resumeJob(_id: string): Promise<Envelope> {
-  return unavailable("resume_job");
+export async function jobStatus(id: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("job_status");
+  return invoke<Envelope>("job_status", { id });
 }
 
-export async function cancelJob(_id: string): Promise<Envelope> {
-  return unavailable("cancel_job");
+export async function setConcurrency(value: number): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("set_concurrency", { value });
 }
 
-export async function retryJob(_id: string): Promise<Envelope> {
-  return unavailable("retry_job");
+export async function onJobEvent(handler: (payload: unknown) => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen("job-event", (event) => handler(event.payload));
 }
 
-export async function approveReview(_id: string): Promise<Envelope> {
-  return unavailable("approve_review");
+export async function startJob(config: unknown): Promise<Envelope> {
+  if (!isTauri()) return unavailable("start_job");
+  return invoke<Envelope>("start_job", { config });
 }
 
-export async function recalculateReview(_id: string): Promise<Envelope> {
-  return unavailable("recalculate_review");
+export async function pauseJob(id: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("pause_job");
+  return invoke<Envelope>("pause_job", { id });
 }
 
-export async function generatePreview(_id: string): Promise<Envelope> {
-  return unavailable("generate_preview");
+export async function resumeJob(id: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("resume_job");
+  return invoke<Envelope>("resume_job", { id });
+}
+
+export async function cancelJob(id: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("cancel_job");
+  return invoke<Envelope>("cancel_job", { id });
+}
+
+export async function retryJob(id: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("retry_job");
+  return invoke<Envelope>("retry_job", { id });
+}
+
+export async function approveReview(id: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("approve_review");
+  return invoke<Envelope>("approve_review", { id });
+}
+
+export async function recalculateReview(id: string, anchors: unknown): Promise<Envelope> {
+  if (!isTauri()) return unavailable("recalculate_review");
+  return invoke<Envelope>("recalculate_review", { id, anchors });
+}
+
+export async function listPreviewTracks(id: string): Promise<Envelope> {
+  if (!isTauri()) return unavailable("list_preview_tracks");
+  return invoke<Envelope>("list_preview_tracks", { id });
+}
+
+export async function peekPreview(
+  id: string,
+  audio?: { streamIndex?: number; trackId?: string },
+): Promise<Envelope & { ready?: boolean; output?: string; percent?: number; stage?: string }> {
+  if (!isTauri()) return unavailable("peek_preview");
+  return invoke("peek_preview", {
+    id,
+    trackId: audio?.trackId ?? null,
+    audioStream: audio?.streamIndex ?? null,
+  });
+}
+
+export async function previewProgress(
+  id: string,
+  audio?: { streamIndex?: number; trackId?: string },
+): Promise<Envelope & { percent?: number; stage?: string }> {
+  if (!isTauri()) return unavailable("preview_progress");
+  return invoke("preview_progress", {
+    id,
+    trackId: audio?.trackId ?? null,
+    audioStream: audio?.streamIndex ?? null,
+  });
+}
+
+export async function generatePreview(
+  id: string,
+  audio?: { path?: string; streamIndex?: number; trackId?: string },
+): Promise<Envelope> {
+  if (!isTauri()) return unavailable("generate_preview");
+  return invoke<Envelope>("generate_preview", {
+    id,
+    audioPath: audio?.path ?? null,
+    audioStream: audio?.streamIndex ?? null,
+    trackId: audio?.trackId ?? null,
+  });
 }

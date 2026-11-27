@@ -134,14 +134,27 @@ export function NewJob() {
     if (index < order.length - 1) app.setStep(order[index + 1]);
   }
 
-  function engineAction(label: string) {
+  async function engineAction(label: string, go: "diagnostics" | "queue", extra?: Partial<JobConfig>) {
     if (errors.length) {
       firstError.current?.focus();
       return;
     }
-    void startJob(app.config).then((result) => {
-      if (!result.ok) app.say({ kind: "unavailable", text: `${label}: ${copy.unavailable}` });
-    });
+    app.setBusy(label);
+    try {
+      const result = await startJob({ ...app.config, ...extra });
+      if (!result.ok) {
+        app.say({ kind: "error", text: `${label}: ${result.error.message}` });
+        return;
+      }
+      await app.refreshJobs();
+      const id = typeof result.id === "string" ? result.id : "";
+      if (go === "diagnostics" && id) app.setActiveJobId(id);
+      app.setScreen(go === "diagnostics" && id ? "diagnostics" : "queue");
+    } catch (error) {
+      app.say({ kind: "error", text: String(error) });
+    } finally {
+      app.setBusy("");
+    }
   }
 
   const advanced = hasAdvancedOptions(app.config);
@@ -310,8 +323,8 @@ export function NewJob() {
         {advanced && <div><dt>{copy.mode.advanced}</dt><dd>{copy.mode.pro}</dd></div>}
       </dl>
       <div className="actions">
-        <button type="button" className="primary" onClick={() => engineAction(copy.wizard.analyze)}>{copy.wizard.analyze}</button>
-        <button type="button" className="primary" onClick={() => engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue)}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
+        <button type="button" className="primary" onClick={() => void engineAction(copy.wizard.analyze, "diagnostics", { reviewBeforeRender: true })}>{copy.wizard.analyze}</button>
+        <button type="button" className="primary" onClick={() => void engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue, "queue")}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
         <button type="button" onClick={() => { app.saveProject(); app.addDraftToQueue(); }}>{copy.wizard.saveDraft}</button>
       </div>
     </section>}

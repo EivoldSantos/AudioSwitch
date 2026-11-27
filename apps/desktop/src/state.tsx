@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { isTauri, listJobs, onJobEvent, setConcurrency } from "./engine";
 import { t } from "./i18n";
 import {
   loadDraft, loadLocale, loadMode, loadPrefs, loadProjects, loadQueue,
   saveDraft, saveLocale, saveMode, savePrefs, saveProjects, saveQueue,
 } from "./storage";
 import {
-  defaultConfig, fileName, suggestOutput, type JobConfig, type Locale, type Mode, type Prefs,
-  type ProbeResult, type QueueItem, type SavedProject, type Screen, type WizardStep,
+  defaultConfig, fileName, HISTORY_STATUSES, suggestOutput, type HistoryItem, type JobConfig,
+  type JobStatus, type Locale, type Mode, type Prefs, type ProbeResult, type QueueItem,
+  type SavedProject, type Screen, type WizardStep,
 } from "./types";
 
 type NoticeMessage = { kind: "error" | "warning" | "info" | "unavailable"; text: string };
@@ -21,6 +23,8 @@ type AppState = {
   prefs: Prefs;
   projects: SavedProject[];
   queue: QueueItem[];
+  history: HistoryItem[];
+  activeJobId: string;
   probeRef: ProbeResult | null;
   probeForeign: ProbeResult | null;
   busy: string;
@@ -30,6 +34,7 @@ type AppState = {
   setMode: (mode: Mode) => void;
   setScreen: (screen: Screen) => void;
   setStep: (step: WizardStep) => void;
+  setActiveJobId: (id: string) => void;
   patch: (partial: Partial<JobConfig>) => void;
   resetDraft: () => void;
   setPrefs: (prefs: Prefs) => void;
@@ -47,9 +52,48 @@ type AppState = {
   addDraftToQueue: () => void;
   removeQueue: (id: string) => void;
   moveQueue: (id: string, direction: -1 | 1) => void;
+  refreshJobs: () => Promise<void>;
 };
 
 const Ctx = createContext<AppState | null>(null);
+
+function asStatus(value: unknown): JobStatus {
+  const allowed: JobStatus[] = [
+    "draft", "queued", "analyzing", "rendering", "publishing", "paused",
+    "completed", "failed", "cancelled", "skipped", "interrupted",
+  ];
+  return allowed.includes(value as JobStatus) ? value as JobStatus : "queued";
+}
+
+function fromNative(row: Record<string, unknown>): QueueItem {
+  const config = { ...defaultConfig(), ...((row.config as Partial<JobConfig>) ?? {}) };
+  return {
+    id: String(row.id ?? ""),
+    name: fileName(config.output || config.ref) || String(row.id ?? ""),
+    status: asStatus(row.status),
+    stage: String(row.stage ?? ""),
+    createdAt: "",
+    config,
+    error: row.error ? String(row.error) : "",
+    output: row.output ? String(row.output) : "",
+    checkpoint: (row.checkpoint as QueueItem["checkpoint"]) ?? {},
+    native: true,
+  };
+}
+
+function historyFrom(item: QueueItem): HistoryItem {
+  const result = item.status === "cancelled" ? "cancelled"
+    : item.status === "failed" || item.status === "interrupted" ? "failed"
+    : "ok";
+  return {
+    id: item.id,
+    name: item.name,
+    finishedAt: item.createdAt,
+    result,
+    note: item.error || item.output || item.status,
+    config: item.config,
+  };
+}
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale | null>(loadLocale);
@@ -60,6 +104,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [prefs, setPrefsState] = useState<Prefs>(loadPrefs);
   const [projects, setProjects] = useState<SavedProject[]>(loadProjects);
   const [queue, setQueue] = useState<QueueItem[]>(loadQueue);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [activeJobId, setActiveJobId] = useState("");
   const [probeRef, setProbeRef] = useState<ProbeResult | null>(null);
   const [probeForeign, setProbeForeign] = useState<ProbeResult | null>(null);
   const [busy, setBusy] = useState("");
@@ -69,7 +115,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => { if (locale) document.documentElement.lang = locale === "pt" ? "pt-BR" : "en"; }, [locale]);
   useEffect(() => { saveDraft(config); }, [config]);
   useEffect(() => { saveProjects(projects); }, [projects]);
-  useEffect(() => { saveQueue(queue); }, [queue]);
+  useEffect(() => {
+    saveQueue(queue.filter((item) => !item.native));
+  }, [queue]);
+
+  const say = useCallback((value: NoticeMessage) => setNotice(value), []);
+
+  const refreshJobs = useCallback(async () => {
+    if (!isTauri()) return;
+    const listed = await listJobs();
+    if (!listed.ok) return;
+    const rows = ((listed as { jobs?: Record<string, unknown>[] }).jobs ?? []).map(fromNative);
+    setQueue((current) => {
+      const drafts = current.filter((item) => !item.native);
+      const nativeIds = new Set(rows.map((item) => item.id));
+      return [...rows, ...drafts.filter((item) => !nativeIds.has(item.id))];
+    });
+    setHistory(rows.filter((item) => HISTORY_STATUSES.includes(item.status)).map(historyFrom));
+  }, []);
+
+  useEffect(() => {
+    void setConcurrency(prefs.concurrency);
+    void refreshJobs();
+    let unlisten: (() => void) | undefined;
+    void onJobEvent(() => { void refreshJobs(); }).then((fn) => { unlisten = fn ?? undefined; });
+    const timer = window.setInterval(() => { void refreshJobs(); }, 1000);
+    return () => {
+      window.clearInterval(timer);
+      unlisten?.();
+    };
+  }, [prefs.concurrency, refreshJobs]);
 
   const setLocale = useCallback((value: Locale) => {
     saveLocale(value);
@@ -90,8 +165,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setPrefs = useCallback((value: Prefs) => {
     savePrefs(value);
     setPrefsState(value);
+    void setConcurrency(value.concurrency);
   }, []);
-  const say = useCallback((value: NoticeMessage) => setNotice(value), []);
   const saveProject = useCallback((name?: string) => {
     const id = crypto.randomUUID();
     const label = name || fileName(config.output || config.ref) || (locale === "en" ? "Untitled" : "Sem nome");
@@ -122,13 +197,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setScreenState("queue");
   }, [config]);
   const removeQueue = useCallback((id: string) => {
-    setQueue((list) => list.filter((item) => item.id !== id));
+    setQueue((list) => list.filter((item) => item.id !== id || item.native));
   }, []);
   const moveQueue = useCallback((id: string, direction: -1 | 1) => {
     setQueue((list) => {
       const index = list.findIndex((item) => item.id === id);
       const next = index + direction;
       if (index < 0 || next < 0 || next >= list.length) return list;
+      if (list[index].native || list[next].native) return list;
       const copy = list.slice();
       [copy[index], copy[next]] = [copy[next], copy[index]];
       return copy;
@@ -151,13 +227,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AppState>(() => ({
-    locale, mode, screen, step, config, prefs, projects, queue, probeRef, probeForeign, busy, notice, assign,
-    setLocale, setMode, setScreen, setStep, patch, resetDraft, setPrefs, setProbeRef, setProbeForeign, setBusy,
+    locale, mode, screen, step, config, prefs, projects, queue, history, activeJobId, probeRef, probeForeign, busy, notice, assign,
+    setLocale, setMode, setScreen, setStep, setActiveJobId, patch, resetDraft, setPrefs, setProbeRef, setProbeForeign, setBusy,
     say, clearNotice: () => setNotice(null), setAssign, applyAssign, saveProject, openProject, forgetProject,
-    importProject, addDraftToQueue, removeQueue, moveQueue,
-  }), [locale, mode, screen, step, config, prefs, projects, queue, probeRef, probeForeign, busy, notice, assign,
+    importProject, addDraftToQueue, removeQueue, moveQueue, refreshJobs,
+  }), [locale, mode, screen, step, config, prefs, projects, queue, history, activeJobId, probeRef, probeForeign, busy, notice, assign,
     setLocale, setMode, setScreen, patch, resetDraft, setPrefs, say, applyAssign, saveProject, openProject,
-    forgetProject, importProject, addDraftToQueue, removeQueue, moveQueue]);
+    forgetProject, importProject, addDraftToQueue, removeQueue, moveQueue, refreshJobs]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -1,53 +1,414 @@
-import { useState } from "react";
-import { approveReview, generatePreview, recalculateReview } from "../engine";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { approveReview, generatePreview, jobStatus, listPreviewTracks, peekPreview, previewProgress, previewUrl, recalculateReview } from "../engine";
 import { t } from "../i18n";
 import { useApp } from "../state";
-import { fileName } from "../types";
+import { fileName, formatTimecode, stageProgress, type Anchor, type Envelope, type JobStatus, type Segment } from "../types";
+
+type PreviewOk = Envelope & { output?: string; duration?: number; audioLanguage?: string; audioCodec?: string };
+type StatusOk = Envelope & { checkpoint?: { anchors?: Anchor[]; segments?: Segment[] }; status?: string };
+type PreviewTrack = {
+  id: string;
+  role: "ref" | "foreign" | "output";
+  path: string;
+  streamIndex: number;
+  language?: string | null;
+  codec?: string;
+  title?: string | null;
+};
+
+function asAnchors(value: unknown): Anchor[] {
+  return Array.isArray(value) ? value.filter((item): item is Anchor => item && typeof item === "object" && typeof (item as Anchor).ref === "number") : [];
+}
+
+function asSegments(value: unknown): Segment[] {
+  return Array.isArray(value) ? value.filter((item): item is Segment => item && typeof item === "object" && typeof (item as Segment).refStart === "number") : [];
+}
 
 export function Diagnostics() {
   const app = useApp();
   const copy = t(app.locale ?? "pt");
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const generatingRef = useRef(false);
   const [filter, setFilter] = useState<"all" | "warnings" | "errors">("all");
   const [playhead, setPlayhead] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [src, setSrc] = useState("");
+  const [anchors, setAnchors] = useState<Anchor[]>([]);
+  const [segments, setSegments] = useState<Segment[]>([]);
+  const [undo, setUndo] = useState<Anchor[][]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [logs, setLogs] = useState<{ kind: "info" | "warning" | "error"; text: string }[]>([]);
+  const [jobStatusLabel, setJobStatusLabel] = useState("");
+  const [tracks, setTracks] = useState<PreviewTrack[]>([]);
+  const [trackId, setTrackId] = useState("");
+  const [volume, setVolume] = useState(1);
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewPct, setPreviewPct] = useState(0);
+  const [previewStage, setPreviewStage] = useState("");
 
-  function blocked(label: string) {
-    app.say({ kind: "unavailable", text: `${label}: ${copy.unavailable}` });
+  const jobId = app.activeJobId || app.queue.find((item) => item.native)?.id || "";
+  const job = app.queue.find((item) => item.id === jobId);
+  const selectedAnchor = selected !== null ? anchors[selected] : undefined;
+  const maxTime = duration || Math.max(0, ...segments.map((item) => item.refEnd), ...anchors.map((item) => item.ref), 1);
+  const queueStatus: Record<JobStatus, string> = {
+    draft: copy.queue.draft,
+    queued: copy.queue.queued,
+    analyzing: copy.queue.analyzing,
+    rendering: copy.queue.rendering,
+    publishing: copy.queue.publishing,
+    paused: copy.queue.paused,
+    completed: copy.queue.completed,
+    failed: copy.queue.failed,
+    cancelled: copy.queue.cancelled,
+    skipped: copy.queue.skipped,
+    interrupted: copy.queue.interrupted,
+  };
+  const liveStatus = (job?.status && queueStatus[job.status]) || (jobStatusLabel && queueStatus[jobStatusLabel as JobStatus]) || jobStatusLabel;
+  const jobPct = job ? stageProgress(job.status, job.stage) : null;
+  const jobActive = !!job && ["queued", "analyzing", "rendering", "publishing", "paused"].includes(job.status);
+
+  function log(kind: "info" | "warning" | "error", text: string) {
+    setLogs((list) => [{ kind, text }, ...list].slice(0, 80));
   }
 
+  async function report(label: string, result: Envelope) {
+    if (!result.ok) {
+      log("error", `${label}: ${result.error.message}`);
+      app.say({ kind: "error", text: `${label}: ${result.error.message}` });
+      return false;
+    }
+    await app.refreshJobs();
+    return true;
+  }
+
+  async function loadStatus() {
+    if (!jobId) return;
+    const result = await jobStatus(jobId) as StatusOk;
+    if (!result.ok) return;
+    setJobStatusLabel(String(result.status ?? ""));
+    const nextAnchors = asAnchors(result.checkpoint?.anchors);
+    const nextSegments = asSegments(result.checkpoint?.segments);
+    setAnchors((current) => current.length && undo.length ? current : nextAnchors);
+    setSegments(nextSegments);
+  }
+
+  useEffect(() => {
+    void loadStatus();
+    const timer = window.setInterval(() => { void loadStatus(); }, 1000);
+    return () => window.clearInterval(timer);
+  }, [jobId]);
+
+  useEffect(() => {
+    if (!jobId) {
+      setTracks([]);
+      setTrackId("");
+      return;
+    }
+    void listPreviewTracks(jobId).then((result) => {
+      if (!result.ok) return;
+      const next = ((result as Envelope & { tracks?: PreviewTrack[] }).tracks ?? []).filter(
+        (item) => item && typeof item.streamIndex === "number",
+      );
+      setTracks(next);
+      setTrackId((current) => current && next.some((item) => item.id === current) ? current : next[0]?.id ?? "");
+    });
+  }, [jobId, jobStatusLabel]);
+
+  useEffect(() => {
+    if (!jobId) {
+      setSrc("");
+      setPreviewBusy(false);
+      return;
+    }
+    let cancelled = false;
+    let timer = 0;
+    const track = tracks.find((item) => item.id === trackId);
+    const audio = track
+      ? { streamIndex: track.streamIndex, trackId: track.id }
+      : trackId ? { trackId } : undefined;
+
+    async function tick() {
+      const peeked = await peekPreview(jobId, audio);
+      if (cancelled || generatingRef.current) return generatingRef.current;
+      if (peeked.ready && peeked.output) {
+        setSrc(previewUrl(String(peeked.output)));
+        setPreviewBusy(false);
+        setPreviewStage("");
+        return true;
+      }
+      if ((peeked.percent ?? 0) > 0 || peeked.stage) {
+        setPreviewBusy(true);
+        setPreviewPct(peeked.percent ?? 1);
+        setPreviewStage(peeked.stage || "extract");
+      }
+      return false;
+    }
+
+    void tick().then((done) => {
+      if (cancelled || done) return;
+      timer = window.setInterval(() => {
+        void tick().then((ready) => {
+          if (ready) window.clearInterval(timer);
+        });
+      }, 400);
+    });
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [jobId, trackId]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const tag = (event.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const video = videoRef.current;
+      if (event.code === "Space") {
+        event.preventDefault();
+        if (!video) return;
+        if (video.paused) void video.play();
+        else video.pause();
+      }
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const delta = event.key === "ArrowLeft" ? -2 : 2;
+        if (video && Number.isFinite(video.duration)) {
+          video.currentTime = Math.min(Math.max(0, video.currentTime + delta), video.duration);
+        } else {
+          setPlayhead((value) => Math.min(Math.max(0, value + delta), maxTime));
+        }
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [maxTime]);
+
+  const visibleLogs = useMemo(() => {
+    if (filter === "warnings") return logs.filter((item) => item.kind === "warning");
+    if (filter === "errors") return logs.filter((item) => item.kind === "error");
+    return logs;
+  }, [filter, logs]);
+
+  function seekTo(time: number) {
+    const video = videoRef.current;
+    setPlayhead(time);
+    if (video && Number.isFinite(video.duration)) video.currentTime = Math.min(time, video.duration);
+  }
+
+  function commitAnchors(next: Anchor[]) {
+    setUndo((stack) => [...stack, anchors]);
+    setAnchors(next);
+  }
+
+  function trackLabel(track: PreviewTrack): string {
+    const role = track.role === "foreign" ? copy.diagnostics.foreignAudio
+      : track.role === "output" ? copy.diagnostics.outputAudio
+      : copy.diagnostics.refAudio;
+    const lang = track.language || copy.common.empty;
+    const extra = [track.codec, track.title].filter(Boolean).join(" · ");
+    return extra ? `${role} · ${lang} · ${extra}` : `${role} · ${lang}`;
+  }
+
+  function stageLabel(stage: string): string {
+    if (stage === "encode") return copy.diagnostics.stageEncode;
+    if (stage === "mux") return copy.diagnostics.stageMux;
+    return copy.diagnostics.stageExtract;
+  }
+
+  async function onGenerate(nextTrackId = trackId) {
+    if (!jobId || previewBusy) {
+      if (!jobId) app.say({ kind: "error", text: copy.diagnostics.emptyAnchors });
+      return;
+    }
+    const track = tracks.find((item) => item.id === nextTrackId);
+    const resumeAt = videoRef.current?.currentTime ?? playhead;
+    const audio = track ? { path: track.path, streamIndex: track.streamIndex, trackId: track.id } : undefined;
+    generatingRef.current = true;
+    setPreviewBusy(true);
+    setPreviewPct(1);
+    setPreviewStage("extract");
+    app.setBusy(copy.diagnostics.generating);
+    const timer = window.setInterval(() => {
+      void previewProgress(jobId, audio).then((status) => {
+        if (typeof status.percent === "number") setPreviewPct(status.percent);
+        if (status.stage) setPreviewStage(status.stage);
+      });
+    }, 250);
+    try {
+      const result = await generatePreview(jobId, audio) as PreviewOk;
+      setPreviewPct(100);
+      let output = typeof result.output === "string" ? result.output : "";
+      if (!result.ok || !output) {
+        const peeked = await peekPreview(jobId, audio);
+        if (peeked.ready && peeked.output) output = String(peeked.output);
+      }
+      if (!output) {
+        await report(copy.diagnostics.generate, result);
+        return;
+      }
+      if (!result.ok) await app.refreshJobs();
+      setSrc(previewUrl(output));
+      setDuration(typeof result.duration === "number" ? result.duration : 0);
+      const lang = result.audioLanguage || track?.language || "";
+      log("info", `${copy.diagnostics.audioTrack}: ${lang || copy.common.empty} · ${output}`);
+      requestAnimationFrame(() => {
+        const video = videoRef.current;
+        if (!video) return;
+        video.volume = volume;
+        video.muted = false;
+        const onReady = () => {
+          video.currentTime = Math.min(resumeAt, video.duration || resumeAt);
+          video.removeEventListener("loadedmetadata", onReady);
+        };
+        video.addEventListener("loadedmetadata", onReady);
+      });
+    } catch (error) {
+      const peeked = await peekPreview(jobId, audio);
+      if (peeked.ready && peeked.output) {
+        setSrc(previewUrl(String(peeked.output)));
+        return;
+      }
+      app.say({ kind: "error", text: `${copy.diagnostics.generate}: ${error instanceof Error ? error.message : String(error)}` });
+    } finally {
+      window.clearInterval(timer);
+      generatingRef.current = false;
+      app.setBusy("");
+      setPreviewBusy(false);
+      setPreviewStage("");
+    }
+  }
+
+  async function onRecalculate() {
+    if (!jobId) return;
+    const result = await recalculateReview(jobId, anchors);
+    if (!(await report(copy.diagnostics.recalculate, result))) return;
+    const saved = result as StatusOk;
+    setAnchors(asAnchors(saved.checkpoint?.anchors));
+    setSegments(asSegments(saved.checkpoint?.segments));
+    log("info", copy.diagnostics.recalculate);
+  }
+
+  async function onApprove() {
+    if (!jobId) return;
+    if (anchors.length) {
+      const saved = await recalculateReview(jobId, anchors);
+      if (!(await report(copy.diagnostics.recalculate, saved))) return;
+    }
+    const result = await approveReview(jobId);
+    if (await report(copy.diagnostics.approve, result)) {
+      log("info", copy.diagnostics.approve);
+      app.setScreen("queue");
+    }
+  }
+
+  const pct = maxTime > 0 ? Math.min(100, (playhead / maxTime) * 100) : 0;
+
   return <div className="diagnostics">
-    <p className="muted">{fileName(app.config.ref) || copy.diagnostics.emptyAnchors}</p>
+    <p className="muted">{fileName(app.config.ref) || copy.diagnostics.emptyAnchors}{liveStatus ? ` · ${liveStatus}` : ""}{job?.stage ? ` · ${job.stage}` : ""}{previewBusy ? ` · ${stageLabel(previewStage)} ${Math.round(previewPct)}%` : ""}</p>
+    <p className="muted">{copy.diagnostics.keyboard}</p>
+    {jobActive && <section className="panel job-progress" aria-live="polite">
+      <h2>{copy.diagnostics.jobProgress}</h2>
+      <p className="muted">{liveStatus}{job?.stage ? ` · ${job.stage}` : ""}{typeof jobPct === "number" ? ` · ${jobPct}%` : ""}</p>
+      {jobPct === null ? <progress aria-label={copy.diagnostics.jobProgress} /> : <progress value={jobPct} max={100} aria-label={copy.diagnostics.jobProgress} />}
+    </section>}
     <div className="actions">
-      <button type="button" className="primary" onClick={() => { void approveReview(""); blocked(copy.diagnostics.approve); }}>{copy.diagnostics.approve}</button>
-      <button type="button" onClick={() => { void recalculateReview(""); blocked(copy.diagnostics.recalculate); }}>{copy.diagnostics.recalculate}</button>
-      <button type="button" onClick={() => { void generatePreview(""); blocked(copy.diagnostics.player); }}>{copy.diagnostics.add}</button>
-      <button type="button" disabled>{copy.diagnostics.edit}</button>
-      <button type="button" disabled>{copy.diagnostics.delete}</button>
-      <button type="button" disabled>{copy.diagnostics.undo}</button>
+      <button type="button" className="primary" disabled={!jobId} onClick={() => void onApprove()}>{copy.diagnostics.approve}</button>
+      <button type="button" disabled={!jobId} onClick={() => void onRecalculate()}>{copy.diagnostics.recalculate}</button>
+      <button type="button" disabled={!jobId || previewBusy} onClick={() => void onGenerate()}>{previewBusy ? copy.diagnostics.generating : copy.diagnostics.generate}</button>
+      <button type="button" onClick={() => {
+        commitAnchors([...anchors, { ref: playhead, foreign: selectedAnchor?.foreign ?? playhead, origin: "manual" }]);
+        setSelected(anchors.length);
+      }}>{copy.diagnostics.add}</button>
+      <button type="button" disabled={selected === null} onClick={() => {
+        if (selected === null) return;
+        const next = anchors.slice();
+        next[selected] = { ...next[selected], origin: "manual" };
+        commitAnchors(next);
+      }}>{copy.diagnostics.edit}</button>
+      <button type="button" disabled={selected === null} onClick={() => {
+        if (selected === null) return;
+        commitAnchors(anchors.filter((_, index) => index !== selected));
+        setSelected(null);
+      }}>{copy.diagnostics.delete}</button>
+      <button type="button" disabled={!undo.length} onClick={() => {
+        const previous = undo[undo.length - 1];
+        setUndo((stack) => stack.slice(0, -1));
+        setAnchors(previous);
+      }}>{copy.diagnostics.undo}</button>
     </div>
 
     <section className="panel player">
       <h2>{copy.diagnostics.player}</h2>
-      <div className="stage" role="img" aria-label={copy.diagnostics.noPreview}>
-        <p>{copy.diagnostics.noPreview}</p>
+      <div className={`stage${previewBusy ? " busy" : ""}`} role="region" aria-label={copy.diagnostics.player} aria-busy={previewBusy}>
+        {previewBusy ? <>
+          <p>{stageLabel(previewStage)}</p>
+          <progress value={previewPct} max={100} aria-label={copy.diagnostics.generating} />
+          <p className="pct">{Math.round(previewPct)}%</p>
+        </> : src ? <video
+          ref={videoRef}
+          src={src}
+          controls={false}
+          muted={false}
+          onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime)}
+          onLoadedMetadata={(event) => {
+            setDuration(event.currentTarget.duration || duration);
+            event.currentTarget.volume = volume;
+            event.currentTarget.muted = false;
+          }}
+        /> : <p>{copy.diagnostics.noPreview}</p>}
       </div>
       <div className="row">
-        <button type="button" onClick={() => blocked(copy.diagnostics.play)}>{copy.diagnostics.play}</button>
-        <button type="button" onClick={() => blocked(copy.diagnostics.pause)}>{copy.diagnostics.pause}</button>
-        <label className="grow">{copy.diagnostics.seek}
-          <input type="range" min={0} max={1000} value={playhead} onChange={(e) => setPlayhead(Number(e.target.value))} aria-valuetext={`${(playhead / 1000).toFixed(2)}`} />
+        <button type="button" onClick={() => {
+          const video = videoRef.current;
+          if (!video) return;
+          video.muted = false;
+          video.volume = volume;
+          void video.play();
+        }}>{copy.diagnostics.play}</button>
+        <button type="button" onClick={() => videoRef.current?.pause()}>{copy.diagnostics.pause}</button>
+        {tracks.length > 0 && <label>{copy.diagnostics.audioTrack}
+          <select value={trackId} disabled={previewBusy} onChange={(e) => {
+            setTrackId(e.target.value);
+            void onGenerate(e.target.value);
+          }}>
+            {tracks.map((track) => <option key={track.id} value={track.id}>{trackLabel(track)}</option>)}
+          </select>
+        </label>}
+        <label>{copy.diagnostics.volume}
+          <input type="range" min={0} max={1} step={0.05} value={volume} onChange={(e) => {
+            const next = Number(e.target.value);
+            setVolume(next);
+            if (videoRef.current) {
+              videoRef.current.muted = false;
+              videoRef.current.volume = next;
+            }
+          }} />
+        </label>
+        <label className="grow">{copy.diagnostics.seek} {formatTimecode(playhead)}
+          <input type="range" min={0} max={Math.max(maxTime, 0.001)} step={0.01} value={playhead} onChange={(e) => seekTo(Number(e.target.value))} aria-valuetext={formatTimecode(playhead)} />
         </label>
       </div>
     </section>
 
     <section className="panel">
       <h2>{copy.diagnostics.timeline}</h2>
-      <div className="timeline" aria-hidden="true">
-        <span className="playhead" style={{ left: `${playhead / 10}%` }} />
+      <div className="timeline" role="img" aria-label={copy.diagnostics.timeline}>
+        {segments.map((item) => <span key={item.index} className="seg" style={{ left: `${(item.refStart / maxTime) * 100}%`, width: `${Math.max(0.4, ((item.refEnd - item.refStart) / maxTime) * 100)}%` }} />)}
+        {anchors.map((item, index) => <button key={`${item.ref}-${index}`} type="button" className="anchor-mark" style={{ left: `${(item.ref / maxTime) * 100}%` }} aria-label={formatTimecode(item.ref)} onClick={() => { setSelected(index); seekTo(item.ref); }} />)}
+        <span className="playhead" style={{ left: `${pct}%` }} />
       </div>
       <h3>{copy.diagnostics.tabular}</h3>
       <table>
         <thead><tr><th>{copy.diagnostics.refTime}</th><th>{copy.wizard.type}</th><th>{copy.common.name}</th></tr></thead>
-        <tbody><tr><td colSpan={3}>{copy.diagnostics.noMap}</td></tr></tbody>
+        <tbody>
+          {segments.length === 0 && <tr><td colSpan={3}>{copy.diagnostics.noMap}</td></tr>}
+          {segments.map((item) => <tr key={item.index} tabIndex={0} onClick={() => seekTo(item.refStart)} onKeyDown={(event) => { if (event.key === "Enter") seekTo(item.refStart); }}>
+            <td>{formatTimecode(item.refStart)} – {formatTimecode(item.refEnd)}</td>
+            <td>segment</td>
+            <td>{item.speedFactor?.toFixed(3) ?? copy.common.empty}</td>
+          </tr>)}
+        </tbody>
       </table>
     </section>
 
@@ -56,14 +417,38 @@ export function Diagnostics() {
         <h2>{copy.diagnostics.anchors}</h2>
         <table>
           <thead><tr><th>{copy.diagnostics.origin}</th><th>{copy.diagnostics.refTime}</th><th>{copy.diagnostics.foreignTime}</th><th>{copy.diagnostics.score}</th><th>{copy.diagnostics.state}</th></tr></thead>
-          <tbody><tr><td colSpan={5}>{copy.diagnostics.emptyAnchors}</td></tr></tbody>
+          <tbody>
+            {anchors.length === 0 && <tr><td colSpan={5}>{copy.diagnostics.emptyAnchors}</td></tr>}
+            {anchors.map((item, index) => <tr key={`${item.ref}-${index}`} className={selected === index ? "selected" : undefined} tabIndex={0} onClick={() => { setSelected(index); seekTo(item.ref); }}>
+              <td>{item.origin ?? "visual"}</td>
+              <td><input type="number" step="0.01" value={item.ref} onChange={(e) => {
+                const next = anchors.slice();
+                next[index] = { ...item, ref: Number(e.target.value), origin: "manual" };
+                commitAnchors(next);
+              }} /></td>
+              <td><input type="number" step="0.01" value={item.foreign} onChange={(e) => {
+                const next = anchors.slice();
+                next[index] = { ...item, foreign: Number(e.target.value), origin: "manual" };
+                commitAnchors(next);
+              }} /></td>
+              <td>{item.score?.toFixed?.(3) ?? copy.common.empty}</td>
+              <td>{item.origin === "manual" ? copy.diagnostics.edit : copy.diagnostics.state}</td>
+            </tr>)}
+          </tbody>
         </table>
       </section>
       <section className="panel">
         <h2>{copy.diagnostics.segments}</h2>
         <table>
           <thead><tr><th>#</th><th>{copy.diagnostics.refTime}</th><th>{copy.diagnostics.foreignTime}</th></tr></thead>
-          <tbody><tr><td colSpan={3}>{copy.diagnostics.emptySegments}</td></tr></tbody>
+          <tbody>
+            {segments.length === 0 && <tr><td colSpan={3}>{copy.diagnostics.emptySegments}</td></tr>}
+            {segments.map((item) => <tr key={item.index} tabIndex={0} onClick={() => seekTo(item.refStart)}>
+              <td>{item.index}</td>
+              <td>{formatTimecode(item.refStart)} – {formatTimecode(item.refEnd)}</td>
+              <td>{formatTimecode(item.foreignStart)} – {formatTimecode(item.foreignEnd)}</td>
+            </tr>)}
+          </tbody>
         </table>
       </section>
     </div>
@@ -80,7 +465,8 @@ export function Diagnostics() {
         <button type="button" aria-pressed={filter === "warnings"} onClick={() => setFilter("warnings")}>{copy.diagnostics.warnings}</button>
         <button type="button" aria-pressed={filter === "errors"} onClick={() => setFilter("errors")}>{copy.diagnostics.errors}</button>
       </div>
-      <p className="muted">{copy.diagnostics.emptyLog}</p>
+      {visibleLogs.length === 0 && <p className="muted">{copy.diagnostics.emptyLog}</p>}
+      {visibleLogs.length > 0 && <ul className="log-list">{visibleLogs.map((item, index) => <li key={`${item.text}-${index}`} className={item.kind}>{item.text}</li>)}</ul>}
     </section>
   </div>;
 }

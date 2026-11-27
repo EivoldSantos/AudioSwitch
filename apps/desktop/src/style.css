@@ -98,13 +98,79 @@ th, td { padding: .55rem; text-align: left; border-bottom: 1px solid #342b3d; ve
 .modal .panel { max-width: 32rem; width: min(32rem, 100%); }
 .player .stage {
   min-height: 12rem; border: 1px dashed #423649; border-radius: 10px;
-  display: grid; place-items: center; text-align: center; color: #c4b8cd; margin-bottom: .8rem;
+  display: grid; place-items: center; text-align: center; color: #c4b8cd; margin-bottom: .8rem; overflow: hidden;
 }
+.player .stage video { width: 100%; max-height: 22rem; background: #000; }
+.player .stage.busy {
+  min-height: 14rem;
+  border-style: solid;
+  border-color: #67468a;
+  padding: 1.4rem 1.2rem;
+  gap: .75rem;
+}
+.player .stage.busy progress { width: min(28rem, 100%); height: .85rem; }
+.player .stage .pct { color: #cbabff; font-variant-numeric: tabular-nums; }
 .timeline {
-  position: relative; height: 2.2rem; background: #15131a; border-radius: 8px; border: 1px solid #342b3d;
+  position: relative; height: 2.2rem; background: #15131a; border-radius: 8px; border: 1px solid #342b3d; margin-bottom: .8rem;
 }
-.playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #cbabff; }
+.timeline .seg {
+  position: absolute; top: .4rem; height: 1.4rem; background: #332348; border-radius: 4px;
+}
+.timeline .anchor-mark {
+  position: absolute; top: 0; bottom: 0; width: 8px; padding: 0; margin-left: -4px;
+  background: transparent; border: 0; border-left: 2px solid #a466e5; border-radius: 0;
+}
+.playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #cbabff; pointer-events: none; }
+tr.selected { background: #332348; }
+.log-list { margin: .6rem 0 0; padding-left: 1.1rem; }
+.log-list .error { color: #ffb6c3; }
+.log-list .warning { color: #ffd18a; }
 progress { width: 6rem; }
+.queue-table progress { width: 10rem; }
+.queue-table .name-link {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+}
+.queue-table .name-link:hover { color: #cbabff; }
+.kebab-cell { width: 3.2rem; text-align: right; vertical-align: middle; }
+.kebab { position: relative; display: inline-flex; justify-content: flex-end; }
+.kebab-btn {
+  width: 2.4rem;
+  padding: .4rem 0;
+  letter-spacing: .12em;
+  font-size: 1.15rem;
+  line-height: 1;
+}
+.kebab-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + .3rem);
+  z-index: 8;
+  min-width: 11rem;
+  display: grid;
+  gap: .25rem;
+  padding: .4rem;
+  background: #1b1821;
+  border: 1px solid #3d3147;
+  border-radius: 10px;
+  box-shadow: 0 .6rem 1.6rem rgba(0, 0, 0, .45);
+}
+.kebab-menu button { width: 100%; text-align: left; }
+.job-progress progress { width: 100%; height: .85rem; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 fieldset { border: 1px solid #3d3147; border-radius: 12px; }
 legend { padding: 0 .4rem; color: #cbabff; }
 @media (max-width: 800px) {

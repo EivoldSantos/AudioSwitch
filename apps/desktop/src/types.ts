@@ -106,13 +106,58 @@ export type SavedProject = {
   config: JobConfig;
 };
 
+export type JobStatus =
+  | "draft"
+  | "queued"
+  | "analyzing"
+  | "rendering"
+  | "publishing"
+  | "paused"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "skipped"
+  | "interrupted";
+
+export type Anchor = {
+  ref: number;
+  foreign: number;
+  origin?: string;
+  refFrame?: string;
+  foreignFrame?: string;
+  score?: number;
+};
+
+export type Segment = {
+  index: number;
+  refStart: number;
+  refEnd: number;
+  foreignStart: number;
+  foreignEnd: number;
+  refDuration?: number;
+  foreignDuration?: number;
+  speedFactor?: number;
+  diffPercent?: number | null;
+};
+
+export type JobCheckpoint = {
+  anchors?: Anchor[];
+  segments?: Segment[];
+  audio?: { refStart: number; refEnd: number; foreignStart: number; foreignEnd: number };
+  cache?: string;
+};
+
 export type QueueItem = {
   id: string;
   name: string;
-  status: "draft" | "queued";
+  status: JobStatus;
   stage: string;
   createdAt: string;
   config: JobConfig;
+  error?: string;
+  output?: string;
+  checkpoint?: JobCheckpoint;
+  native?: boolean;
 };
 
 export type HistoryItem = {
@@ -121,6 +166,7 @@ export type HistoryItem = {
   finishedAt: string;
   result: "ok" | "failed" | "cancelled";
   note: string;
+  config?: JobConfig;
 };
 
 export const defaultConfig = (): JobConfig => ({
@@ -219,3 +265,33 @@ export function isVideoPath(path: string): boolean {
 export function isSubtitlePath(path: string): boolean {
   return /\.(srt|ass|ssa)$/i.test(path);
 }
+
+export function formatTimecode(seconds: number): string {
+  if (!Number.isFinite(seconds)) return "—";
+  const s = Math.max(0, seconds);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const whole = Math.floor(s % 60);
+  const ms = Math.round((s % 1) * 1000);
+  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${pad(h)}:${pad(m)}:${pad(whole)}.${pad(ms, 3)}`;
+}
+
+export function stageProgress(status: JobStatus, stage: string): number | null {
+  if (status === "completed" || status === "skipped") return 100;
+  if (status === "queued" || status === "draft") return 0;
+  const map: Record<string, number> = {
+    queued: 0,
+    prepare: 8,
+    probe: 12,
+    tracks: 20,
+    matching: 48,
+    audio: 72,
+    mux: 90,
+    done: 100,
+  };
+  return map[stage] ?? (status === "paused" ? 50 : null);
+}
+
+export const HISTORY_STATUSES: JobStatus[] = ["completed", "failed", "cancelled", "skipped", "interrupted"];
+export const ACTIVE_STATUSES: JobStatus[] = ["queued", "analyzing", "rendering", "publishing", "paused"];
