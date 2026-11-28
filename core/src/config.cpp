@@ -87,6 +87,24 @@ JobConfig job_config_from_json(const json &value) {
             }
         }
     }
+    if (value.contains("trackMeta") && value["trackMeta"].is_array()) {
+        for (const auto &item : value["trackMeta"]) {
+            if (!item.is_object()) continue;
+            JobConfig::TrackMeta meta;
+            meta.role = str(item, "role");
+            meta.index = integer(item, "index", -1);
+            if ((meta.role != "ref" && meta.role != "foreign") || meta.index < 0) continue;
+            if (item.contains("language") && !item["language"].is_null()) {
+                meta.has_language = true;
+                meta.language = str(item, "language");
+            }
+            if (item.contains("title") && !item["title"].is_null()) {
+                meta.has_title = true;
+                meta.title = str(item, "title");
+            }
+            config.track_meta.push_back(std::move(meta));
+        }
+    }
     config.upmix_enabled = flag(value, "upmixEnabled", false);
     config.upmix_keep_stereo = flag(value, "upmixKeepStereo", true);
     config.upmix_codec = str(value, "upmixCodec", "eac3");
@@ -157,6 +175,17 @@ json picks_json(const std::vector<JobConfig::TrackPick> &picks) {
     return out;
 }
 
+json meta_json(const std::vector<JobConfig::TrackMeta> &items) {
+    json out = json::array();
+    for (const auto &item : items) {
+        json row = {{"role", item.role}, {"index", item.index}};
+        if (item.has_language) row["language"] = item.language;
+        if (item.has_title) row["title"] = item.title;
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
 json job_config_to_json(const JobConfig &config) {
     return {{"schemaVersion", config.schema_version},
             {"kind", config.kind},
@@ -175,6 +204,7 @@ json job_config_to_json(const JobConfig &config) {
             {"foreignTracks", config.foreign_tracks},
             {"diagnosticTracks", picks_json(config.diagnostic_tracks)},
             {"outputTracks", picks_json(config.output_tracks)},
+            {"trackMeta", meta_json(config.track_meta)},
             {"upmixEnabled", config.upmix_enabled},
             {"upmixKeepStereo", config.upmix_keep_stereo},
             {"upmixCodec", config.upmix_codec},

@@ -23,6 +23,14 @@ struct AddedTrack {
     double start_seconds = 0;
 };
 
+struct TrackStamp {
+    int index = -1;
+    std::string language;
+    std::string title;
+    bool stamp_language = false;
+    bool stamp_title = false;
+};
+
 struct UpmixTrack {
     AddedTrack source;
     int stream_index = -1;  // -1 selects the synced WAV's only audio stream.
@@ -39,6 +47,7 @@ struct MuxRequest {
     bool clean_track_names = false;
     bool filter_reference_audio = false;
     std::vector<int> keep_reference_audio;
+    std::vector<TrackStamp> reference_stamps;
     std::vector<UpmixTrack> upmix;
     std::string upmix_codec = "eac3";
     int upmix_bitrate = 640;

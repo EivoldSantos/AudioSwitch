@@ -76,6 +76,35 @@ bool looks_like_episode(const std::string &id) {
     return i == id.size();
 }
 
+const JobConfig::TrackMeta *find_track_meta(const JobConfig &config, const std::string &role, int index) {
+    for (const auto &item : config.track_meta) {
+        if (item.role == role && item.index == index) return &item;
+    }
+    return nullptr;
+}
+
+void apply_track_meta(mux::AddedTrack &track, const JobConfig &config, const std::string &role, int index) {
+    const auto *meta = find_track_meta(config, role, index);
+    if (!meta) return;
+    if (meta->has_language) track.language = meta->language.empty() ? "und" : meta->language;
+    if (meta->has_title) track.title = meta->title;
+}
+
+std::vector<mux::TrackStamp> reference_stamps_from(const JobConfig &config) {
+    std::vector<mux::TrackStamp> stamps;
+    for (const auto &item : config.track_meta) {
+        if (item.role != "ref" || (!item.has_language && !item.has_title)) continue;
+        mux::TrackStamp stamp;
+        stamp.index = item.index;
+        stamp.stamp_language = item.has_language;
+        stamp.language = item.language.empty() ? "und" : item.language;
+        stamp.stamp_title = item.has_title;
+        stamp.title = item.title;
+        stamps.push_back(std::move(stamp));
+    }
+    return stamps;
+}
+
 std::string random_uuid() {
     uint8_t bytes[16]{};
 #ifdef _WIN32
@@ -1014,6 +1043,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
                 if ((*item)["language"].is_string()) source.language = (*item)["language"].get<std::string>();
                 if ((*item)["title"].is_string()) source.title = (*item)["title"].get<std::string>();
                 source.start_seconds = item->value("startSeconds", 0.0);
+                apply_track_meta(source, config, "ref", pick.index);
                 upmix.push_back({std::move(source), pick.index});
             }
         }
@@ -1288,6 +1318,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         added.language = item.first.language.empty() ? config.foreign_lang : item.first.language;
         if (added.language.empty()) added.language = "und";
         added.title = item.first.title;
+        apply_track_meta(added, config, "foreign", item.first.stream_index);
         const bool upmix_selected = std::find(upmix_foreign.begin(), upmix_foreign.end(),
                                               item.first.stream_index) != upmix_foreign.end();
         if (upmix_selected) {
@@ -1362,6 +1393,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     mux_request.clean_track_names = config.clean_track_names;
     mux_request.filter_reference_audio = filter_ref_audio;
     mux_request.keep_reference_audio = keep_ref_audio;
+    mux_request.reference_stamps = reference_stamps_from(config);
     mux_request.upmix = std::move(upmix);
     mux_request.upmix_codec = config.upmix_codec;
     mux_request.upmix_bitrate = config.upmix_bitrate;

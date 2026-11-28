@@ -57,6 +57,7 @@ static void test_config_roundtrip() {
                 {"foreignTracks", "all"},
                 {"diagnosticTracks", json::array({json({{"role", "ref"}, {"index", 1}})})},
                 {"outputTracks", json::array({json({{"role", "foreign"}, {"index", 2}})})},
+                {"trackMeta", json::array({json({{"role", "foreign"}, {"index", 2}, {"language", "por"}, {"title", "Dublagem"}})})},
                 {"skipDiagnostic", true},
                 {"hwaccel", "gpu"},
                 {"requireGpu", true},
@@ -70,6 +71,7 @@ static void test_config_roundtrip() {
     CHECK(config.foreign_tracks == "all");
     CHECK(config.diagnostic_tracks.size() == 1 && config.diagnostic_tracks[0].index == 1);
     CHECK(config.output_tracks.size() == 1 && config.output_tracks[0].role == "foreign");
+    CHECK(config.track_meta.size() == 1 && config.track_meta[0].language == "por" && config.track_meta[0].has_language);
     CHECK(config.skip_diagnostic);
     CHECK(config.hwaccel == "gpu");
     CHECK(config.require_gpu);

@@ -632,7 +632,8 @@ const char *muxer_name(const std::string &path) {
 bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_files,
            const std::vector<AddedTrack> &sub_files, const std::string &staging, const std::string &final_output,
            bool clean_titles, bool skip_attachments, std::vector<std::string> &preservation, std::string &error,
-           const std::function<void(double)> &progress = {}, const std::vector<int> *keep_ref_audio = nullptr) {
+           const std::function<void(double)> &progress = {}, const std::vector<int> *keep_ref_audio = nullptr,
+           const std::vector<TrackStamp> *ref_stamps = nullptr) {
     std::vector<CopyInput> inputs;
     CopyInput ref;
     if (!open_input(reference, ref.ctx, error)) return false;
@@ -696,6 +697,19 @@ bool remux(const std::string &reference, const std::vector<AddedTrack> &audio_fi
             if (!out_stream || !copy_stream_params(in_stream, out_stream, clean_titles)) {
                 error = "Cannot copy stream parameters";
                 return false;
+            }
+            if (file == 0 && type == AVMEDIA_TYPE_AUDIO && ref_stamps) {
+                for (const auto &stamp : *ref_stamps) {
+                    if (stamp.index != static_cast<int>(i)) continue;
+                    if (stamp.stamp_language) {
+                        av_dict_set(&out_stream->metadata, "language",
+                                    stamp.language.empty() ? "und" : stamp.language.c_str(), 0);
+                    }
+                    if (stamp.stamp_title && !clean_titles) {
+                        if (stamp.title.empty()) av_dict_set(&out_stream->metadata, "title", nullptr, 0);
+                        else av_dict_set(&out_stream->metadata, "title", stamp.title.c_str(), 0);
+                    }
+                }
             }
             if (file > 0 && type == AVMEDIA_TYPE_AUDIO) {
                 // The reference already carries the default audio. Marking the
@@ -1113,7 +1127,7 @@ MuxResult mux(const MuxRequest &request) {
             request.filter_reference_audio ? &request.keep_reference_audio : nullptr;
         const bool ok = remux(request.reference, encoded, request.subtitles, staging, request.output,
                               request.clean_track_names, skip_attachments, result.preservation, error, remux_progress,
-                              keep_ref);
+                              keep_ref, &request.reference_stamps);
         if (!ok) result.error = error;
         return ok;
     };
@@ -1138,7 +1152,8 @@ MuxResult mux(const MuxRequest &request) {
         remove_file(staging2);
         std::string error;
         const bool again = remux(request.reference, encoded, request.subtitles, staging2, request.output,
-                                 request.clean_track_names, false, result.preservation, error);
+                                 request.clean_track_names, false, result.preservation, error, {}, nullptr,
+                                 &request.reference_stamps);
         const json first = inspect_media(staging);
         const json second = inspect_media(staging2);
         remove_file(staging2);

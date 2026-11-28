@@ -27,8 +27,17 @@ struct JobConfig {
         std::string role;
         int index = -1;
     };
+    struct TrackMeta {
+        std::string role;
+        int index = -1;
+        std::string language;
+        std::string title;
+        bool has_language = false;
+        bool has_title = false;
+    };
     std::vector<TrackPick> diagnostic_tracks;
     std::vector<TrackPick> output_tracks;
+    std::vector<TrackMeta> track_meta;
     bool skip_diagnostic = false;
     bool auto_detect = true;
     std::string output_audio;
