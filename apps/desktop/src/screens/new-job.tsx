@@ -296,7 +296,12 @@ export function NewJob() {
     setSubmitting(true);
     app.setBusy(label);
     try {
-      const result = await startJob({ ...app.config, ...derived, ...extra });
+      const payload = { ...app.config, ...derived, ...extra };
+      logEvent("INFO", "ui", go === "diagnostics" ? "job.analyze" : "job.enqueue", label, {
+        reviewBeforeRender: payload.reviewBeforeRender === true,
+        pauseAfter: payload.pauseAfter || "",
+      });
+      const result = await startJob(payload);
       if (!result.ok) {
         app.say({ kind: "error", text: `${label}: ${result.error.message}` });
         return;
@@ -325,7 +330,7 @@ export function NewJob() {
     </header>
     {app.busy && <p role="status">{app.busy}</p>}
     {errors.length > 0 && app.step !== "review" && <div ref={firstError} tabIndex={-1}><Notice kind="error" text={errors[0]} locale={app.locale ?? "pt"} /></div>}
-    {app.mode === "simple" && advanced && <Notice kind="info" text={copy.mode.advanced} locale={app.locale ?? "pt"} />}
+    {app.step === "output" && app.mode === "simple" && advanced && <Notice kind="info" text={copy.mode.advanced} locale={app.locale ?? "pt"} />}
 
     {app.step === "files" && app.config.kind === "single" && <>
       <p className="muted">{copy.wizard.probeHint}</p>
@@ -421,6 +426,14 @@ export function NewJob() {
 
     {app.step === "output" && <>
       <section className="panel">
+        <h2>{copy.wizard.interfaceMode}</h2>
+        <p className="muted">{copy.mode.outputHint}</p>
+        <div className="actions">
+          <button type="button" aria-pressed={app.mode === "simple"} onClick={() => app.setMode("simple")}>{copy.mode.simple}</button>
+          <button type="button" aria-pressed={app.mode === "pro"} onClick={() => app.setMode("pro")}>{copy.mode.pro}</button>
+        </div>
+      </section>
+      <section className="panel">
         <h2>{copy.upmix.title}</h2>
         <label className="check">
           <input type="checkbox" checked={app.config.upmixEnabled} onChange={(e) => app.patch({ upmixEnabled: e.target.checked })} />
@@ -480,7 +493,6 @@ export function NewJob() {
       <section className="panel">
         <h2>{copy.wizard.essential}</h2>
         <label className="check"><input type="checkbox" checked={app.config.noSubtitles} onChange={(e) => app.patch({ noSubtitles: e.target.checked })} /> {copy.wizard.noSubtitles}</label>
-        <label className="check"><input type="checkbox" checked={app.config.reviewBeforeRender} onChange={(e) => app.patch({ reviewBeforeRender: e.target.checked })} /> {copy.wizard.reviewToggle}</label>
         {app.config.kind === "batch" && <label className="check"><input type="checkbox" checked={app.config.overwrite} onChange={(e) => app.patch({ overwrite: e.target.checked })} /> {copy.wizard.overwrite}</label>}
       </section>
       {app.mode === "pro" && <>
@@ -577,10 +589,12 @@ export function NewJob() {
         {advanced && <div><dt>{copy.mode.advanced}</dt><dd>{copy.mode.pro}</dd></div>}
       </dl>
       <div className="actions">
-        <button type="button" className="primary" disabled={submitting || errors.length > 0} onClick={() => void engineAction(copy.wizard.analyze, "diagnostics", { reviewBeforeRender: true })}>{copy.wizard.analyze}</button>
-        <button type="button" className="primary" disabled={submitting || errors.length > 0} onClick={() => void engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue, "queue")}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
+        <button type="button" className="primary" disabled={submitting || errors.length > 0} title={copy.wizard.analyzeHint} onClick={() => void engineAction(copy.wizard.analyze, "diagnostics", { reviewBeforeRender: true, pauseAfter: "matching" })}>{copy.wizard.analyze}</button>
+        <button type="button" className="primary" disabled={submitting || errors.length > 0} title={copy.wizard.enqueueHint} onClick={() => void engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue, "queue", { reviewBeforeRender: false, pauseAfter: "" })}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
         <button type="button" onClick={() => { app.saveProject(); app.addDraftToQueue(); }}>{copy.wizard.saveDraft}</button>
       </div>
+      <p className="muted">{copy.wizard.analyzeHint}</p>
+      <p className="muted">{copy.wizard.enqueueHint}</p>
     </section>}
 
     <footer className="toolbar">

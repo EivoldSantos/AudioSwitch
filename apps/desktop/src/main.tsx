@@ -111,10 +111,6 @@ function Shell() {
         {NAV.map((id) => <button key={id} type="button" onClick={() => app.setScreen(id)} aria-current={app.screen === id ? "page" : undefined}>{titles[id]}</button>)}
       </nav>
       <div className="aside-foot">
-        <div className="actions">
-          <button type="button" aria-pressed={app.mode === "simple"} onClick={() => app.setMode("simple")}>{copy.mode.simple}</button>
-          <button type="button" aria-pressed={app.mode === "pro"} onClick={() => app.setMode("pro")}>{copy.mode.pro}</button>
-        </div>
         {fileName(app.config.ref) && <p className="muted path">{fileName(app.config.ref)}</p>}
       </div>
     </aside>

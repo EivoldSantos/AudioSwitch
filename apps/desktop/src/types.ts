@@ -115,6 +115,7 @@ export type JobConfig = {
   lowMemory: boolean;
   maxWorkers: number;
   reviewBeforeRender: boolean;
+  pauseAfter?: string;
   displayId?: string;
   batchId?: string;
   hwaccel: "inherit" | GpuMode;
@@ -287,7 +288,7 @@ export const defaultConfig = (): JobConfig => ({
   useCache: true,
   lowMemory: false,
   maxWorkers: 0,
-  reviewBeforeRender: true,
+  reviewBeforeRender: false,
   hwaccel: "inherit",
   gpuAdapter: null,
   requireGpu: false,
