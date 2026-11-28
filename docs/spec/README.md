@@ -26,7 +26,7 @@ Use este índice como entrada. Cada documento define um domínio, seu contrato e
 
 - AVSync.py é a referência de comportamento do motor e da CLI. AVSync_batch.py descreve o pareamento e AVSync_GUI.py ajuda a inventariar os controles do modo profissional.
 - [Fontes nativos vendorizados](../NATIVE_SOURCES.md) registra as revisões copiadas.
-- [README do monorepo](../../README.md) documenta o estado atual (fases 0–6 no código; fase 7 empacota release). O aceite em Windows limpo permanece em [RELEASE.md](../RELEASE.md).
+- [README do monorepo](../../README.md) apresenta o produto, o fluxo e os pacotes de download. O aceite em Windows limpo permanece em [RELEASE.md](../RELEASE.md).
 
 ## Convenções
 
