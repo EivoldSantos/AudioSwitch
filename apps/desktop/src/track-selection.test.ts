@@ -4,9 +4,11 @@ import {
   defaultTrackSelection,
   hasTrack,
   languageLabel,
+  normalizeLanguageCode,
   pruneTrackList,
   reconcileTrackSelection,
   toggleTrack,
+  upsertTrackMeta,
   validateTrackSelection,
 } from "./track-selection";
 
@@ -95,6 +97,21 @@ describe("track selection", () => {
     const unnamed = "Sem idioma";
     expect(languageLabel({ index: 1, type: "audio", codec: "aac", language: "pt", title: null }, "pt", unnamed)).toBe("Português");
     expect(languageLabel({ index: 1, type: "audio", codec: "aac", language: "en-US", title: null }, "pt", unnamed)).toBe("Inglês");
+    expect(languageLabel({ index: 1, type: "audio", codec: "aac", language: "ger", title: null }, "pt", unnamed)).toBe("Alemão");
     expect(languageLabel({ index: 1, type: "audio", codec: "aac", language: null, title: null }, "pt", unnamed)).toBe(unnamed);
+  });
+
+  it("normalizes ISO 639-1, bibliographic and IETF tags to 639-2/T", () => {
+    expect(normalizeLanguageCode("pt")).toBe("por");
+    expect(normalizeLanguageCode("ger")).toBe("deu");
+    expect(normalizeLanguageCode("und")).toBe("");
+  });
+
+  it("stores optional language and title overrides per track", () => {
+    const next = upsertTrackMeta([], "foreign", 1, { language: "por", title: "Dublagem" });
+    expect(next).toEqual([{ role: "foreign", index: 1, language: "por", title: "Dublagem" }]);
+    expect(upsertTrackMeta(next, "foreign", 1, { title: "" })).toEqual([
+      { role: "foreign", index: 1, language: "por", title: "" },
+    ]);
   });
 });

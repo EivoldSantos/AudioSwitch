@@ -125,6 +125,8 @@ th, td { padding: .55rem; text-align: left; border-bottom: 1px solid #342b3d; ve
 .track-table th, .track-table td { padding: .4rem .45rem; }
 .track-table th.choice, .track-table td.choice { text-align: center; width: 6.5rem; }
 .track-table input[type="checkbox"] { width: auto; margin: 0; }
+.track-table td.lang, .track-table .track-title { min-width: 9rem; }
+.track-table select, .track-table .track-title { padding: .35rem .45rem; }
 .wizard footer.toolbar { margin-top: 1.2rem; }
 .modal {
   position: fixed; inset: 0; background: rgba(8, 6, 12, .72);

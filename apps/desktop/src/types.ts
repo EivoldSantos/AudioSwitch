@@ -28,6 +28,13 @@ export type SelectedTrack = {
   index: number;
 };
 
+export type TrackMeta = {
+  role: TrackRole;
+  index: number;
+  language?: string;
+  title?: string;
+};
+
 export type ProbeOk = {
   schemaVersion: 1;
   ok: true;
@@ -67,6 +74,7 @@ export type JobConfig = {
   foreignTracks: string;
   diagnosticTracks: SelectedTrack[];
   outputTracks: SelectedTrack[];
+  trackMeta: TrackMeta[];
   upmixEnabled: boolean;
   upmixKeepStereo: boolean;
   upmixCodec: "ac3" | "eac3" | "aac" | "flac";
@@ -239,6 +247,7 @@ export const defaultConfig = (): JobConfig => ({
   foreignTracks: "primary",
   diagnosticTracks: [],
   outputTracks: [],
+  trackMeta: [],
   upmixEnabled: false,
   upmixKeepStereo: true,
   upmixCodec: "eac3",

@@ -17,6 +17,7 @@ import {
   reconcileTrackSelection,
   summarizeTracks,
   toggleTrack,
+  upsertTrackMeta,
   validateTrackSelection,
 } from "../track-selection";
 import { AudioTrackTable, DropZone, Field, Notice, ProbeMeta, Steps } from "../widgets";
@@ -124,6 +125,7 @@ export function NewJob() {
         diagnosticTracks: [],
         outputTracks: [], upmixTracks: [],
         skipDiagnostic: false,
+        trackMeta: (app.config.trackMeta ?? []).filter((item) => item.role !== role),
       };
       if (role === "ref" && !app.config.output) extra.output = suggestOutput(path);
       if (role === "ref") app.setProbeRef(null);
@@ -144,12 +146,12 @@ export function NewJob() {
     const zone = hover.current;
     if (zone === "ref" && videos[0]) {
       app.setProbeRef(null);
-      app.patch({ ref: videos[0], output: app.config.output || suggestOutput(videos[0]), diagnosticTracks: [], outputTracks: [], upmixTracks: [], skipDiagnostic: false });
+      app.patch({ ref: videos[0], output: app.config.output || suggestOutput(videos[0]), diagnosticTracks: [], outputTracks: [], upmixTracks: [], skipDiagnostic: false, trackMeta: (app.config.trackMeta ?? []).filter((item) => item.role !== "ref") });
       return;
     }
     if (zone === "foreign" && videos[0]) {
       app.setProbeForeign(null);
-      app.patch({ foreign: videos[0], diagnosticTracks: [], outputTracks: [], upmixTracks: [], skipDiagnostic: false });
+      app.patch({ foreign: videos[0], diagnosticTracks: [], outputTracks: [], upmixTracks: [], skipDiagnostic: false, trackMeta: (app.config.trackMeta ?? []).filter((item) => item.role !== "foreign") });
       return;
     }
     if (videos.length === 1) {
@@ -366,7 +368,7 @@ export function NewJob() {
     </>}
 
     {app.step === "tracks" && <>
-      <p className="muted track-help">{app.config.kind === "batch" ? copy.wizard.batchTrackSample : copy.wizard.trackHelp}</p>
+      <p className="muted track-help">{app.config.kind === "batch" ? copy.wizard.batchTrackSample : copy.wizard.trackHelp} {copy.wizard.trackMetaHint}</p>
       <div className="track-panels">
       <section className="panel">
         <h2>{copy.wizard.ref}</h2>
@@ -378,12 +380,16 @@ export function NewJob() {
           probe={app.probeRef}
           diagnostic={app.config.diagnosticTracks}
           output={app.config.outputTracks}
+          meta={app.config.trackMeta ?? []}
           locale={app.locale ?? "pt"}
           copy={copy}
           onToggle={(list, index) => app.patch((current) => ({
             [list === "diagnostic" ? "diagnosticTracks" : "outputTracks"]:
               toggleTrack(list === "diagnostic" ? current.diagnosticTracks : current.outputTracks, "ref", index),
             skipDiagnostic: list === "diagnostic" ? false : current.skipDiagnostic,
+          }))}
+          onMeta={(index, patch) => app.patch((current) => ({
+            trackMeta: upsertTrackMeta(current.trackMeta, "ref", index, patch),
           }))}
         />
       </section>
@@ -397,12 +403,16 @@ export function NewJob() {
           probe={app.probeForeign}
           diagnostic={app.config.diagnosticTracks}
           output={app.config.outputTracks}
+          meta={app.config.trackMeta ?? []}
           locale={app.locale ?? "pt"}
           copy={copy}
           onToggle={(list, index) => app.patch((current) => ({
             [list === "diagnostic" ? "diagnosticTracks" : "outputTracks"]:
               toggleTrack(list === "diagnostic" ? current.diagnosticTracks : current.outputTracks, "foreign", index),
             skipDiagnostic: list === "diagnostic" ? false : current.skipDiagnostic,
+          }))}
+          onMeta={(index, patch) => app.patch((current) => ({
+            trackMeta: upsertTrackMeta(current.trackMeta, "foreign", index, patch),
           }))}
         />
       </section>
@@ -560,8 +570,8 @@ export function NewJob() {
             ? `${formatEta(plan.totalSeconds, app.locale ?? "pt")} · ${copy.wizard.etaConcurrency(app.prefs.concurrency)}`
             : copy.wizard.measuring}</dd>
         </div>
-        <div><dt>{copy.wizard.diagnostic}</dt><dd>{app.config.skipDiagnostic ? copy.wizard.skipDiagnosticConfirm : summarizeTracks(app.config.diagnosticTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle)}</dd></div>
-        <div><dt>{copy.wizard.finalFile}</dt><dd>{summarizeTracks(app.config.outputTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle)}</dd></div>
+        <div><dt>{copy.wizard.diagnostic}</dt><dd>{app.config.skipDiagnostic ? copy.wizard.skipDiagnosticConfirm : summarizeTracks(app.config.diagnosticTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle, app.config.trackMeta)}</dd></div>
+        <div><dt>{copy.wizard.finalFile}</dt><dd>{summarizeTracks(app.config.outputTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle, app.config.trackMeta)}</dd></div>
         {collision && <div><dt>{copy.common.warning}</dt><dd>{copy.wizard.collision}</dd></div>}
         {app.config.subtitle && <div><dt>{copy.wizard.subtitle}</dt><dd className="path">{app.config.subtitle}</dd></div>}
         {advanced && <div><dt>{copy.mode.advanced}</dt><dd>{copy.mode.pro}</dd></div>}

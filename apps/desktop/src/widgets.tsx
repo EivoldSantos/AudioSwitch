@@ -1,8 +1,9 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { t } from "./i18n";
 import type { Copy } from "./i18n";
-import type { Locale, ProbeOk, ProbeResult, SelectedTrack, Stream, TrackRole } from "./types";
-import { audioStreams, hasTrack, languageCode, languageLabel, trackTitle } from "./track-selection";
+import { isoLanguage, isoLanguages } from "./iso-639-2";
+import type { Locale, ProbeOk, ProbeResult, SelectedTrack, Stream, TrackMeta, TrackRole } from "./types";
+import { audioStreams, effectiveLanguage, effectiveTitle, hasTrack } from "./track-selection";
 import { wipePhraseMatches } from "./wipe-phrase";
 
 export function Kebab({
@@ -202,19 +203,24 @@ export function AudioTrackTable({
   probe,
   diagnostic,
   output,
+  meta,
   locale,
   copy,
   onToggle,
+  onMeta,
 }: {
   role: TrackRole;
   probe: ProbeResult | null;
   diagnostic: SelectedTrack[];
   output: SelectedTrack[];
+  meta: TrackMeta[];
   locale: Locale;
   copy: Copy;
   onToggle: (list: "diagnostic" | "output", index: number) => void;
+  onMeta: (index: number, patch: Partial<Pick<TrackMeta, "language" | "title">>) => void;
 }) {
   const streams = audioStreams(probe);
+  const languages = useMemo(() => isoLanguages(locale), [locale]);
   if (!probe?.ok) return <p className="muted">{copy.wizard.noProbe}</p>;
   if (!streams.length) return <p className="muted">{copy.wizard.noAudio}</p>;
   return <table className="track-table">
@@ -230,13 +236,36 @@ export function AudioTrackTable({
     </thead>
     <tbody>
       {streams.map((stream) => {
-        const lang = languageLabel(stream, locale, copy.wizard.unnamedLang);
-        const code = languageCode(stream);
+        const row = meta.find((item) => item.role === role && item.index === stream.index);
+        const code = effectiveLanguage(stream, row);
+        const extra = code && !languages.some((item) => item.code === code) ? isoLanguage(code) : undefined;
+        const nameKey = locale === "en" ? "en" : "pt";
         return <tr key={`${role}-${stream.index}`}>
           <td>{stream.index}</td>
           <td>{stream.codec.toUpperCase()}</td>
-          <td title={code || undefined}>{lang}</td>
-          <td>{trackTitle(stream, copy.wizard.unnamedTitle)}</td>
+          <td className="lang">
+            <select
+              aria-label={`${copy.wizard.lang}: ${stream.index}`}
+              value={code}
+              onChange={(event) => onMeta(stream.index, { language: event.target.value })}
+            >
+              <option value="">{copy.wizard.unnamedLang}</option>
+              {extra && <option value={extra.code}>{`${extra[nameKey]} (${extra.code})`}</option>}
+              {languages.map((item) => (
+                <option key={item.code} value={item.code}>{`${item[nameKey]} (${item.code})`}</option>
+              ))}
+            </select>
+          </td>
+          <td>
+            <input
+              className="track-title"
+              value={effectiveTitle(stream, row)}
+              placeholder={copy.wizard.unnamedTitle}
+              aria-label={`${copy.wizard.trackName}: ${stream.index}`}
+              autoComplete="off"
+              onChange={(event) => onMeta(stream.index, { title: event.target.value })}
+            />
+          </td>
           <td className="choice">
             <input
               type="checkbox"

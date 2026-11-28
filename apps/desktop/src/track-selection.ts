@@ -1,38 +1,11 @@
-import type { JobConfig, Locale, ProbeOk, ProbeResult, Stream } from "./types";
+import { ISO_639_2_ALIASES, isoLanguage } from "./iso-639-2";
+import type { JobConfig, Locale, ProbeOk, ProbeResult, Stream, TrackMeta } from "./types";
 
 export type TrackRole = "ref" | "foreign";
 
 export type SelectedTrack = {
   role: TrackRole;
   index: number;
-};
-
-const LANGUAGE_PT: Record<string, string> = {
-  aar: "Afar", abk: "Abecásio", afr: "Africâner", amh: "Amárico", ara: "Árabe", aze: "Azeri",
-  bel: "Bielorrusso", ben: "Bengali", bos: "Bósnio", bul: "Búlgaro", cat: "Catalão", ces: "Tcheco",
-  cym: "Galês", dan: "Dinamarquês", deu: "Alemão", ell: "Grego", eng: "Inglês", epo: "Esperanto",
-  spa: "Espanhol", est: "Estoniano", eus: "Basco", fas: "Persa", fin: "Finlandês", fra: "Francês",
-  gle: "Irlandês", glg: "Galego", heb: "Hebraico", hin: "Hindi", hrv: "Croata", hun: "Húngaro",
-  hye: "Armênio", ind: "Indonésio", isl: "Islandês", ita: "Italiano", jpn: "Japonês", kat: "Georgiano",
-  khm: "Khmer", kor: "Coreano", lao: "Laosiano", lav: "Letão", lit: "Lituano", mkd: "Macedônio",
-  mal: "Malaiala", mar: "Marata", msa: "Malaio", mya: "Birmanês", nld: "Holandês", nor: "Norueguês",
-  pan: "Punjabi", pol: "Polonês", por: "Português", ron: "Romeno", rus: "Russo", slk: "Eslovaco",
-  slv: "Esloveno", srp: "Sérvio", swe: "Sueco", tam: "Tâmil", tel: "Telugo", tha: "Tailandês",
-  tur: "Turco", ukr: "Ucraniano", urd: "Urdu", vie: "Vietnamita", zho: "Chinês", zul: "Zulu",
-};
-
-const LANGUAGE_EN: Record<string, string> = {
-  aar: "Afar", abk: "Abkhaz", afr: "Afrikaans", amh: "Amharic", ara: "Arabic", aze: "Azerbaijani",
-  bel: "Belarusian", ben: "Bengali", bos: "Bosnian", bul: "Bulgarian", cat: "Catalan", ces: "Czech",
-  cym: "Welsh", dan: "Danish", deu: "German", ell: "Greek", eng: "English", epo: "Esperanto",
-  spa: "Spanish", est: "Estonian", eus: "Basque", fas: "Persian", fin: "Finnish", fra: "French",
-  gle: "Irish", glg: "Galician", heb: "Hebrew", hin: "Hindi", hrv: "Croatian", hun: "Hungarian",
-  hye: "Armenian", ind: "Indonesian", isl: "Icelandic", ita: "Italian", jpn: "Japanese", kat: "Georgian",
-  khm: "Khmer", kor: "Korean", lao: "Lao", lav: "Latvian", lit: "Lithuanian", mkd: "Macedonian",
-  mal: "Malayalam", mar: "Marathi", msa: "Malay", mya: "Burmese", nld: "Dutch", nor: "Norwegian",
-  pan: "Punjabi", pol: "Polish", por: "Portuguese", ron: "Romanian", rus: "Russian", slk: "Slovak",
-  slv: "Slovenian", srp: "Serbian", swe: "Swedish", tam: "Tamil", tel: "Telugu", tha: "Thai",
-  tur: "Turkish", ukr: "Ukrainian", urd: "Urdu", vie: "Vietnamese", zho: "Chinese", zul: "Zulu",
 };
 
 export function audioStreams(probe: ProbeResult | null | undefined): Stream[] {
@@ -54,32 +27,56 @@ export function toggleTrack(list: SelectedTrack[] | undefined, role: TrackRole, 
   return [...current, { role, index }];
 }
 
-const ISO1_TO_ISO2: Record<string, string> = {
-  aa: "aar", ab: "abk", af: "afr", am: "amh", ar: "ara", az: "aze", be: "bel", bn: "ben",
-  bs: "bos", bg: "bul", ca: "cat", cs: "ces", cy: "cym", da: "dan", de: "deu", el: "ell",
-  en: "eng", eo: "epo", es: "spa", et: "est", eu: "eus", fa: "fas", fi: "fin", fr: "fra",
-  ga: "gle", gl: "glg", he: "heb", hi: "hin", hr: "hrv", hu: "hun", hy: "hye", id: "ind",
-  is: "isl", it: "ita", ja: "jpn", ka: "kat", km: "khm", ko: "kor", lo: "lao", lv: "lav",
-  lt: "lit", mk: "mkd", ml: "mal", mr: "mar", ms: "msa", my: "mya", nl: "nld", no: "nor",
-  pa: "pan", pl: "pol", pt: "por", ro: "ron", ru: "rus", sk: "slk", sl: "slv", sr: "srp",
-  sv: "swe", ta: "tam", te: "tel", th: "tha", tr: "tur", uk: "ukr", ur: "urd", vi: "vie",
-  zh: "zho", zu: "zul",
-};
+export function normalizeLanguageCode(raw: string | null | undefined): string {
+  let value = (raw ?? "").trim().toLowerCase();
+  if (!value || value === "und" || value === "unk" || value === "unknown") return "";
+  const dash = value.indexOf("-");
+  if (dash === 2) value = value.slice(0, 2);
+  if (value.length === 2 || value.length === 3) return ISO_639_2_ALIASES[value] ?? (value.length === 3 ? value : "");
+  return "";
+}
 
 export function languageCode(stream: Stream): string {
-  let raw = (stream.language ?? "").trim().toLowerCase();
-  if (!raw || raw === "und" || raw === "unk" || raw === "unknown") return "";
-  const dash = raw.indexOf("-");
-  if (dash === 2) raw = raw.slice(0, 2);
-  if (raw.length === 2) return ISO1_TO_ISO2[raw] ?? raw;
-  return raw.slice(0, 3);
+  return normalizeLanguageCode(stream.language);
 }
 
 export function languageLabel(stream: Stream, locale: Locale, unnamed: string): string {
   const code = languageCode(stream);
   if (!code) return unnamed;
-  const map = locale === "en" ? LANGUAGE_EN : LANGUAGE_PT;
-  return map[code] ?? code.toUpperCase();
+  const item = isoLanguage(code);
+  if (!item) return code.toUpperCase();
+  return locale === "en" ? item.en : item.pt;
+}
+
+export function upsertTrackMeta(
+  list: TrackMeta[] | undefined,
+  role: TrackRole,
+  index: number,
+  patch: Partial<Pick<TrackMeta, "language" | "title">>,
+): TrackMeta[] {
+  const current = [...(list ?? [])];
+  const found = current.findIndex((item) => item.role === role && item.index === index);
+  const previous = found >= 0 ? current[found] : { role, index };
+  const next = { ...previous, ...patch };
+  if (found >= 0) current[found] = next;
+  else current.push(next);
+  return current;
+}
+
+export function pruneTrackMeta(list: TrackMeta[] | undefined, ref: ProbeResult | null, foreign: ProbeResult | null): TrackMeta[] {
+  const refIdx = new Set(audioStreams(ref).map((stream) => stream.index));
+  const foreignIdx = new Set(audioStreams(foreign).map((stream) => stream.index));
+  return (list ?? []).filter((item) => (item.role === "ref" ? refIdx.has(item.index) : foreignIdx.has(item.index)));
+}
+
+export function effectiveLanguage(stream: Stream, meta: TrackMeta | undefined): string {
+  if (meta && "language" in meta && meta.language !== undefined) return normalizeLanguageCode(meta.language);
+  return languageCode(stream);
+}
+
+export function effectiveTitle(stream: Stream, meta: TrackMeta | undefined): string {
+  if (meta && "title" in meta && meta.title !== undefined) return meta.title;
+  return stream.title?.trim() ?? "";
 }
 
 export function trackTitle(stream: Stream, unnamed: string): string {
@@ -138,7 +135,7 @@ export function reconcileTrackSelection(
       outputTracks = [...outputTracks, ...defaults.outputTracks.filter((item) => item.role === "foreign")];
     }
   }
-  return { diagnosticTracks, outputTracks };
+  return { diagnosticTracks, outputTracks, trackMeta: pruneTrackMeta(config.trackMeta, ref, foreign) };
 }
 
 export type TrackIssue = {
@@ -242,12 +239,16 @@ export function deriveLegacyFields(
   const foreignIdx = foreignOut.map((item) => item.index);
   const refStream = audioStreams(ref).find((stream) => stream.index === (refDiag ?? refOut[0])?.index);
   const foreignStream = audioStreams(foreign).find((stream) => stream.index === foreignOut[0]?.index);
+  const refMeta = (config.trackMeta ?? []).find((item) => item.role === "ref" && item.index === (refDiag ?? refOut[0])?.index);
+  const foreignMeta = (config.trackMeta ?? []).find((item) => item.role === "foreign" && item.index === foreignOut[0]?.index);
+  const refLang = (refStream ? effectiveLanguage(refStream, refMeta) : "") || config.refLang;
+  const foreignLang = (foreignStream ? effectiveLanguage(foreignStream, foreignMeta) : "") || config.foreignLang;
   return {
     foreignTracks: foreignIdx.length ? foreignIdx.join(",") : config.foreignTracks,
     refStreamIdx: refDiag ? String(refDiag.index) : refOut[0] ? String(refOut[0].index) : config.refStreamIdx,
     foreignStreamIdx: foreignOut[0] ? String(foreignOut[0].index) : config.foreignStreamIdx,
-    refLang: languageCode(refStream ?? { index: -1, type: "audio", codec: "", language: config.refLang, title: null }) || config.refLang,
-    foreignLang: languageCode(foreignStream ?? { index: -1, type: "audio", codec: "", language: config.foreignLang, title: null }) || config.foreignLang,
+    refLang,
+    foreignLang,
   };
 }
 
@@ -258,11 +259,14 @@ export function summarizeTracks(
   locale: Locale,
   unnamedLang: string,
   unnamedTitle: string,
+  meta: TrackMeta[] | undefined = [],
 ): string {
   const items = (list ?? []).map((pick) => {
     const stream = audioStreams(pick.role === "ref" ? ref : foreign).find((item) => item.index === pick.index);
-    const name = stream ? trackTitle(stream, unnamedTitle) : `#${pick.index}`;
-    const lang = stream ? languageLabel(stream, locale, unnamedLang) : unnamedLang;
+    const row = (meta ?? []).find((item) => item.role === pick.role && item.index === pick.index);
+    const name = stream ? (effectiveTitle(stream, row) || unnamedTitle) : `#${pick.index}`;
+    const langCode = stream ? effectiveLanguage(stream, row) : "";
+    const lang = langCode ? (isoLanguage(langCode)?.[locale === "en" ? "en" : "pt"] ?? langCode.toUpperCase()) : unnamedLang;
     return `${pick.role === "ref" ? "R" : "E"} ${pick.index} · ${lang} · ${name}`;
   });
   return items.join("; ") || "—";
