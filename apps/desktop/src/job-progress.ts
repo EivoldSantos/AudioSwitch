@@ -12,6 +12,7 @@ export type ProgressSample = {
   step: string;
   percent: number;
   activities: ProgressActivity[];
+  startedAt: number | null;
 };
 
 const empty = new Map<string, ProgressSample>();
@@ -53,12 +54,20 @@ export function useJobProgress(enabled: boolean): ReadonlyMap<string, ProgressSa
                 });
               }
             }
-            next.set(id, { step: row.step, percent: row.percent, activities });
+            next.set(id, { step: row.step, percent: row.percent, activities, startedAt: null });
           }
           setSamples((current) => {
-            if (current.size === next.size && [...next].every(([id, sample]) => {
+            const stamped = new Map<string, ProgressSample>();
+            for (const [id, sample] of next) {
               const previous = current.get(id);
-              if (!previous || previous.step !== sample.step || previous.percent !== sample.percent) return false;
+              const startedAt = sample.percent >= 1
+                ? (previous?.startedAt ?? Date.now())
+                : null;
+              stamped.set(id, { ...sample, startedAt });
+            }
+            if (current.size === stamped.size && [...stamped].every(([id, sample]) => {
+              const previous = current.get(id);
+              if (!previous || previous.step !== sample.step || previous.percent !== sample.percent || previous.startedAt !== sample.startedAt) return false;
               if (previous.activities.length !== sample.activities.length) return false;
               return previous.activities.every((activity, index) => {
                 const other = sample.activities[index];
@@ -66,7 +75,7 @@ export function useJobProgress(enabled: boolean): ReadonlyMap<string, ProgressSa
                   activity.percent === other.percent && activity.detail === other.detail;
               });
             })) return current;
-            return next;
+            return stamped;
           });
         }
       } catch {

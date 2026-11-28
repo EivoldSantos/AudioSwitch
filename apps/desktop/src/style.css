@@ -81,6 +81,27 @@ h3 { font-size: 1rem; margin: 1rem 0 .5rem; }
 .grid-2, .grid-3 { display: grid; gap: 1rem; }
 .grid-2 { grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
 .grid-3 { grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.drop.missing { border-color: #8a3148; }
+.review-estimate { margin-top: .35rem; }
+.queue-eta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .6rem 1.2rem;
+}
+.queue-eta strong { font-size: 1.15rem; }
+.queue-table .batch-head td {
+  background: #211c28;
+  color: #cbabff;
+  font-weight: 600;
+  border-bottom-color: #4a3d58;
+}
+.queue-table .eta {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  min-width: 6.5rem;
+}
 .stack { display: grid; gap: .2rem; }
 .field { display: grid; gap: .35rem; margin: .6rem 0; }
 .field small { color: #c4b8cd; }

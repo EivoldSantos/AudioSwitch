@@ -2,9 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { setDropHandler } from "../drops";
 import { listMediaFiles, pathStat, pickFile, pickFolder, pickSave, probeMedia, startJob } from "../engine";
 import { t } from "../i18n";
+import {
+  formatBytes,
+  formatEta,
+  planFromSizes,
+  type SizePlan,
+} from "../estimate";
 import { pairEpisodeFiles, type PairPreview } from "../pairing";
 import { useApp } from "../state";
-import { hasAdvancedOptions, isSubtitlePath, isVideoPath, suggestOutput, type JobConfig, type WizardStep } from "../types";
+import { hasAdvancedOptions, isSubtitlePath, isVideoPath, joinMedia, suggestOutput, type JobConfig, type WizardStep } from "../types";
 import { logEvent } from "../log";
 import {
   deriveLegacyFields,
@@ -18,14 +24,6 @@ import { AudioTrackTable, DropZone, Field, Notice, ProbeMeta, Steps } from "../w
 const VIDEO = [{ name: "Video", extensions: ["mkv", "mp4", "avi", "mov", "ts", "webm"] }];
 const SUB = [{ name: "Subtitle", extensions: ["srt", "ass", "ssa"] }];
 
-function joinMedia(dir: string, name: string): string {
-  if (!name) return dir;
-  if (!dir) return name;
-  const trimmed = dir.replace(/[\\/]+$/, "");
-  const sep = trimmed.includes("\\") || /^[A-Za-z]:/.test(trimmed) ? "\\" : "/";
-  return `${trimmed}${sep}${name}`;
-}
-
 export function NewJob() {
   const app = useApp();
   const copy = t(app.locale ?? "pt");
@@ -34,6 +32,7 @@ export function NewJob() {
   const [collision, setCollision] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [skipPrompt, setSkipPrompt] = useState(false);
+  const [plan, setPlan] = useState<SizePlan | null>(null);
   const firstError = useRef<HTMLParagraphElement>(null);
   const probeGen = useRef({ ref: 0, foreign: 0 });
   const probes = useRef({ ref: app.probeRef, foreign: app.probeForeign });
@@ -55,6 +54,34 @@ export function NewJob() {
     }).catch(() => { if (alive) setBatch(null); });
     return () => { alive = false; };
   }, [app.config.kind, app.config.refDir, app.config.foreignDir]);
+
+  useEffect(() => {
+    if (app.step !== "review") {
+      setPlan(null);
+      return;
+    }
+    let alive = true;
+    const duration = (app.probeRef?.ok && app.probeRef.durationSeconds)
+      || (app.probeForeign?.ok && app.probeForeign.durationSeconds)
+      || 0;
+    const paths = app.config.kind === "batch"
+      ? (batch?.pairs ?? []).map((pair) => joinMedia(app.config.refDir, pair.ref))
+      : (app.config.ref ? [app.config.ref] : []);
+    if (paths.length === 0) {
+      setPlan(planFromSizes([], duration, app.config, app.prefs.concurrency));
+      return;
+    }
+    void Promise.all(paths.map((path) => pathStat(path))).then((stats) => {
+      if (!alive) return;
+      setPlan(planFromSizes(stats.map((stat) => stat.size || 0), duration, app.config, app.prefs.concurrency));
+    }).catch(() => {
+      if (alive) setPlan(planFromSizes(paths.map(() => 0), duration, app.config, app.prefs.concurrency));
+    });
+    return () => { alive = false; };
+  }, [
+    app.step, app.config, app.prefs.concurrency, app.probeRef, app.probeForeign,
+    batch, app.config.kind, app.config.ref, app.config.refDir,
+  ]);
 
   async function inspect(role: "ref" | "foreign", path: string) {
     const gen = ++probeGen.current[role];
@@ -159,18 +186,19 @@ export function NewJob() {
     if (selected.length !== app.config.upmixTracks.length) app.patch({ upmixTracks: selected });
   }, [app.config.outputTracks, app.config.upmixTracks]);
 
-  const errors: string[] = [];
+  const fileErrors: string[] = [];
   if (app.config.kind === "single") {
-    if (!app.config.ref) errors.push(copy.wizard.missingRef);
-    if (!app.config.foreign) errors.push(copy.wizard.missingForeign);
-    if (!app.config.output) errors.push(copy.wizard.missingOutput);
+    if (!app.config.ref) fileErrors.push(copy.wizard.missingRef);
+    if (!app.config.foreign) fileErrors.push(copy.wizard.missingForeign);
+    if (!app.config.output) fileErrors.push(copy.wizard.missingOutput);
   } else {
-    if (!app.config.refDir) errors.push(copy.wizard.missingRef);
-    if (!app.config.foreignDir) errors.push(copy.wizard.missingForeign);
-    if (!app.config.outputDir) errors.push(copy.wizard.missingOutput);
-    if (batch?.duplicateRef || batch?.duplicateForeign) errors.push(copy.batch.duplicate);
-    if (batch && batch.pairs.length === 0 && !batch.duplicateRef && !batch.duplicateForeign) errors.push(copy.batch.none);
+    if (!app.config.refDir) fileErrors.push(copy.wizard.missingRef);
+    if (!app.config.foreignDir) fileErrors.push(copy.wizard.missingForeign);
+    if (!app.config.outputDir) fileErrors.push(copy.wizard.missingOutput);
+    if (batch?.duplicateRef || batch?.duplicateForeign) fileErrors.push(copy.batch.duplicate);
+    if (batch && batch.pairs.length === 0 && !batch.duplicateRef && !batch.duplicateForeign) fileErrors.push(copy.batch.none);
   }
+  const errors: string[] = [...fileErrors];
   const trackCopy = {
     needOutput: copy.wizard.needOutput,
     needDiagnostic: copy.wizard.needDiagnostic,
@@ -190,14 +218,20 @@ export function NewJob() {
   const needsDiagnosticConfirm = trackIssues.some((item) => item.code === "no_diagnostic");
 
   function go(step: WizardStep) {
+    const order: WizardStep[] = ["files", "tracks", "output", "review"];
+    if (order.indexOf(step) > 0 && fileErrors.length) {
+      app.say({ kind: "error", text: fileErrors[0] });
+      app.setStep("files");
+      return;
+    }
     app.setStep(step);
   }
 
   function next() {
     const order: WizardStep[] = ["files", "tracks", "output", "review"];
     const index = order.indexOf(app.step);
-    if (app.step === "files" && errors.includes(copy.wizard.missingRef)) {
-      app.say({ kind: "error", text: errors[0] });
+    if ((app.step === "files" || app.step === "output") && fileErrors.length) {
+      app.say({ kind: "error", text: fileErrors[0] });
       firstError.current?.focus();
       return;
     }
@@ -248,6 +282,9 @@ export function NewJob() {
       }
     }
     const derived = deriveLegacyFields(app.config, app.probeRef, app.probeForeign);
+    if (app.config.kind === "batch" && !app.config.batchId) {
+      extra = { ...extra, batchId: crypto.randomUUID() };
+    }
     const unvalidated = app.config.outputTracks.some((item) =>
       !app.config.diagnosticTracks.some((diag) => diag.role === item.role && diag.index === item.index),
     );
@@ -285,7 +322,7 @@ export function NewJob() {
       </div>
     </header>
     {app.busy && <p role="status">{app.busy}</p>}
-    {errors.length > 0 && app.step !== "files" && app.step !== "review" && <div ref={firstError} tabIndex={-1}><Notice kind="error" text={errors[0]} locale={app.locale ?? "pt"} /></div>}
+    {errors.length > 0 && app.step !== "review" && <div ref={firstError} tabIndex={-1}><Notice kind="error" text={errors[0]} locale={app.locale ?? "pt"} /></div>}
     {app.mode === "simple" && advanced && <Notice kind="info" text={copy.mode.advanced} locale={app.locale ?? "pt"} />}
 
     {app.step === "files" && app.config.kind === "single" && <>
@@ -304,11 +341,12 @@ export function NewJob() {
     </>}
 
     {app.step === "files" && app.config.kind === "batch" && <>
-      <div className="grid-3">
-        <DropZone label={copy.wizard.refDir} path={app.config.refDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("refDir")} />
-        <DropZone label={copy.wizard.foreignDir} path={app.config.foreignDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("foreignDir")} />
-        <DropZone label={copy.wizard.outputDir} path={app.config.outputDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("outputDir")} />
+      <div className="grid-2">
+        <DropZone label={copy.wizard.refDir} path={app.config.refDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("refDir")} missing={!app.config.refDir} />
+        <DropZone label={copy.wizard.foreignDir} path={app.config.foreignDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("foreignDir")} missing={!app.config.foreignDir} />
       </div>
+      <DropZone label={copy.wizard.outputDir} path={app.config.outputDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("outputDir")} missing={!app.config.outputDir} />
+      <p className="muted">{copy.wizard.outputDirHint}</p>
       <section className="panel">
         <h2>{copy.batch.preview}</h2>
         {!batch && <p className="muted">{copy.batch.empty}</p>}
@@ -414,6 +452,11 @@ export function NewJob() {
           </>
         </>}
       </section>
+      {app.config.kind === "batch" && <section className="panel">
+        <h2>{copy.wizard.outputDir}</h2>
+        <p className="muted">{copy.wizard.outputDirHint}</p>
+        <DropZone label={copy.wizard.outputDir} path={app.config.outputDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("outputDir")} missing={!app.config.outputDir} />
+      </section>}
       {app.config.kind === "single" && <section className="panel">
         <h2>{copy.wizard.outputFile}</h2>
         <p className="muted">{copy.wizard.mkv}</p>
@@ -494,9 +537,29 @@ export function NewJob() {
     {app.step === "review" && <section className="panel">
       <h2>{copy.wizard.review}</h2>
       {errors.length > 0 && <div ref={firstError} tabIndex={-1}><Notice kind="error" text={copy.wizard.firstError + " " + errors[0]} locale={app.locale ?? "pt"} /></div>}
+      {app.config.kind === "batch" && <>
+        <DropZone label={copy.wizard.outputDir} path={app.config.outputDir} hint={copy.common.chooseFolder} onPick={() => void chooseDir("outputDir")} missing={!app.config.outputDir} />
+        <p className="muted">{copy.wizard.outputDirHint}</p>
+      </>}
       <dl className="review">
         <div><dt>{copy.wizard.entries}</dt><dd className="path">{app.config.kind === "batch" ? `${app.config.refDir} + ${app.config.foreignDir}` : `${app.config.ref} → ${app.config.foreign}`}</dd></div>
         <div><dt>{copy.wizard.destination}</dt><dd className="path">{app.config.kind === "batch" ? app.config.outputDir : app.config.output}</dd></div>
+        <div>
+          <dt>{copy.wizard.estimatedOutput}</dt>
+          <dd>{plan
+            ? `${formatBytes(plan.outputBytes, app.locale ?? "pt")} (${copy.wizard.fileCount(plan.fileCount)})`
+            : copy.wizard.measuring}</dd>
+        </div>
+        <div>
+          <dt>{copy.wizard.estimatedWork}</dt>
+          <dd>{plan ? formatBytes(plan.workBytes, app.locale ?? "pt") : copy.wizard.measuring}</dd>
+        </div>
+        <div>
+          <dt>{copy.wizard.estimatedTime}</dt>
+          <dd>{plan
+            ? `${formatEta(plan.totalSeconds, app.locale ?? "pt")} · ${copy.wizard.etaConcurrency(app.prefs.concurrency)}`
+            : copy.wizard.measuring}</dd>
+        </div>
         <div><dt>{copy.wizard.diagnostic}</dt><dd>{app.config.skipDiagnostic ? copy.wizard.skipDiagnosticConfirm : summarizeTracks(app.config.diagnosticTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle)}</dd></div>
         <div><dt>{copy.wizard.finalFile}</dt><dd>{summarizeTracks(app.config.outputTracks, app.probeRef, app.probeForeign, app.locale ?? "pt", copy.wizard.unnamedLang, copy.wizard.unnamedTitle)}</dd></div>
         {collision && <div><dt>{copy.common.warning}</dt><dd>{copy.wizard.collision}</dd></div>}
@@ -504,8 +567,8 @@ export function NewJob() {
         {advanced && <div><dt>{copy.mode.advanced}</dt><dd>{copy.mode.pro}</dd></div>}
       </dl>
       <div className="actions">
-        <button type="button" className="primary" disabled={submitting} onClick={() => void engineAction(copy.wizard.analyze, "diagnostics", { reviewBeforeRender: true })}>{copy.wizard.analyze}</button>
-        <button type="button" className="primary" disabled={submitting} onClick={() => void engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue, "queue")}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
+        <button type="button" className="primary" disabled={submitting || errors.length > 0} onClick={() => void engineAction(copy.wizard.analyze, "diagnostics", { reviewBeforeRender: true })}>{copy.wizard.analyze}</button>
+        <button type="button" className="primary" disabled={submitting || errors.length > 0} onClick={() => void engineAction(app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue, "queue")}>{app.config.kind === "batch" ? copy.batch.enqueue : copy.wizard.enqueue}</button>
         <button type="button" onClick={() => { app.saveProject(); app.addDraftToQueue(); }}>{copy.wizard.saveDraft}</button>
       </div>
     </section>}

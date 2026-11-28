@@ -200,10 +200,12 @@ fn list_media_files(path: String) -> Result<Vec<String>, String> {
 #[tauri::command]
 fn path_stat(path: String) -> Result<Value, String> {
     let value = std::path::Path::new(&path);
+    let size = std::fs::metadata(value).map(|meta| meta.len()).unwrap_or(0);
     Ok(json!({
         "exists": value.exists(),
         "isFile": value.is_file(),
         "isDir": value.is_dir(),
+        "size": size,
     }))
 }
 
@@ -314,9 +316,22 @@ fn start_job(app: AppHandle, config: Value) -> Result<Value, String> {
         let ref_dir = config.get("refDir").and_then(Value::as_str).unwrap_or("").to_string();
         let foreign_dir = config.get("foreignDir").and_then(Value::as_str).unwrap_or("").to_string();
         let output_dir = config.get("outputDir").and_then(Value::as_str).unwrap_or("").to_string();
+        let batch_id = config
+            .get("batchId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|value| value.as_millis())
+                    .unwrap_or(0);
+                format!("batch-{now}")
+            });
         for pair in scan.get("pairs").and_then(Value::as_array).cloned().unwrap_or_default() {
             let mut one = config.clone();
             one["kind"] = json!("single");
+            one["batchId"] = json!(batch_id);
             let id = pair.get("id").and_then(Value::as_str).unwrap_or("").to_string();
             one["displayId"] = json!(id);
             one.as_object_mut().map(|map| map.remove("jobId"));

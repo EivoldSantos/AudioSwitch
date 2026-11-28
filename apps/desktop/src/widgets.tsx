@@ -161,12 +161,12 @@ export function Field({ label, hint, children }: { label: string; hint?: string;
 }
 
 export function DropZone({
-  label, path, hint, onPick, onHover, disabled,
+  label, path, hint, onPick, onHover, disabled, missing,
 }: {
-  label: string; path: string; hint: string; onPick: () => void; onHover?: (on: boolean) => void; disabled?: boolean;
+  label: string; path: string; hint: string; onPick: () => void; onHover?: (on: boolean) => void; disabled?: boolean; missing?: boolean;
 }) {
   return <section
-    className={`panel drop ${path ? "filled" : ""}`}
+    className={`panel drop ${path ? "filled" : ""} ${missing ? "missing" : ""}`}
     onDragEnter={() => onHover?.(true)}
     onDragLeave={() => onHover?.(false)}
     onDrop={() => onHover?.(false)}

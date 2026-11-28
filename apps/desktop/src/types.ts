@@ -108,6 +108,7 @@ export type JobConfig = {
   maxWorkers: number;
   reviewBeforeRender: boolean;
   displayId?: string;
+  batchId?: string;
   hwaccel: "inherit" | GpuMode;
   gpuAdapter: string | null;
   requireGpu: boolean;
@@ -316,6 +317,14 @@ export function fileName(path: string): string {
   if (!path) return "";
   const slash = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
   return slash >= 0 ? path.slice(slash + 1) : path;
+}
+
+export function joinMedia(dir: string, name: string): string {
+  if (!name) return dir;
+  if (!dir) return name;
+  const trimmed = dir.replace(/[\\/]+$/, "");
+  const sep = trimmed.includes("\\") || /^[A-Za-z]:/.test(trimmed) ? "\\" : "/";
+  return `${trimmed}${sep}${name}`;
 }
 
 export function hasAdvancedOptions(config: JobConfig): boolean {

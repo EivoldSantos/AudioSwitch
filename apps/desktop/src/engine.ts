@@ -30,9 +30,10 @@ export async function listMediaFiles(path: string): Promise<string[]> {
   return invoke<string[]>("list_media_files", { path });
 }
 
-export async function pathStat(path: string): Promise<{ exists: boolean; isFile: boolean; isDir: boolean }> {
-  if (!isTauri() || !path) return { exists: false, isFile: false, isDir: false };
-  return invoke("path_stat", { path });
+export async function pathStat(path: string): Promise<{ exists: boolean; isFile: boolean; isDir: boolean; size: number }> {
+  if (!isTauri() || !path) return { exists: false, isFile: false, isDir: false, size: 0 };
+  const result = await invoke<{ exists: boolean; isFile: boolean; isDir: boolean; size?: number }>("path_stat", { path });
+  return { ...result, size: typeof result.size === "number" ? result.size : 0 };
 }
 
 export async function readTextFile(path: string): Promise<string> {
