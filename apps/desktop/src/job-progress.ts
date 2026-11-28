@@ -6,11 +6,14 @@ export type ProgressActivity = {
   step: string;
   percent: number;
   detail?: string;
+  estimated?: boolean;
 };
 
 export type ProgressSample = {
   step: string;
   percent: number;
+  stepPercent: number;
+  estimated: boolean;
   activities: ProgressActivity[];
   startedAt: number | null;
 };
@@ -51,28 +54,37 @@ export function useJobProgress(enabled: boolean): ReadonlyMap<string, ProgressSa
                   step: activity.step,
                   percent: asNumber(activity.percent),
                   detail: typeof activity.detail === "string" ? activity.detail : undefined,
+                  estimated: activity.estimated === true,
                 });
               }
             }
-            next.set(id, { step: row.step, percent: row.percent, activities, startedAt: null });
+            next.set(id, {
+              step: row.step,
+              percent: row.percent,
+              stepPercent: asNumber(row.stepPercent),
+              estimated: row.estimated === true,
+              activities,
+              startedAt: null,
+            });
           }
           setSamples((current) => {
             const stamped = new Map<string, ProgressSample>();
             for (const [id, sample] of next) {
               const previous = current.get(id);
-              const startedAt = sample.percent >= 1
-                ? (previous?.startedAt ?? Date.now())
-                : null;
+              const startedAt = previous?.startedAt ?? Date.now();
               stamped.set(id, { ...sample, startedAt });
             }
             if (current.size === stamped.size && [...stamped].every(([id, sample]) => {
               const previous = current.get(id);
-              if (!previous || previous.step !== sample.step || previous.percent !== sample.percent || previous.startedAt !== sample.startedAt) return false;
+              if (!previous || previous.step !== sample.step || previous.percent !== sample.percent ||
+                  previous.stepPercent !== sample.stepPercent || previous.estimated !== sample.estimated ||
+                  previous.startedAt !== sample.startedAt) return false;
               if (previous.activities.length !== sample.activities.length) return false;
               return previous.activities.every((activity, index) => {
                 const other = sample.activities[index];
                 return activity.id === other.id && activity.step === other.step &&
-                  activity.percent === other.percent && activity.detail === other.detail;
+                  activity.percent === other.percent && activity.detail === other.detail &&
+                  activity.estimated === other.estimated;
               });
             })) return current;
             return stamped;

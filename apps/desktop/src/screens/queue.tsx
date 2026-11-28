@@ -238,8 +238,9 @@ export function Queue() {
                 </td>
               </tr>}
               {group.items.map((item) => {
-                const sample = LIVE_JOB_STATUSES.has(item.status) ? live.get(item.id) : undefined;
-                const pct = sample?.percent ?? (item.status === "queued" ? 0 : null);
+                const liveStatus = LIVE_JOB_STATUSES.has(item.status);
+                const sample = liveStatus ? live.get(item.id) : undefined;
+                const pct = item.status === "paused" ? null : (sample?.percent ?? (liveStatus ? 0 : null));
                 const step = item.status !== "cancelling" && sample && copy.queue.steps[sample.step];
                 const progressLabel = step || statusLabel[item.status];
                 const waiting = item.status === "paused" && item.stage === "matching";
@@ -247,6 +248,9 @@ export function Queue() {
                 const expanded = openId === item.id;
                 const canExpand = LIVE_JOB_STATUSES.has(item.status);
                 const eta = etaById.get(item.id);
+                const formatPct = (value: number, estimated?: boolean) =>
+                  `${estimated ? "~" : ""}${formatPercent.format(Math.floor(value * 10) / 10)}%`;
+                const stepPct = sample?.stepPercent ?? 0;
                 return <Fragment key={item.id}>
                   <tr data-queue-id={item.id} tabIndex={0}>
                     <td>
@@ -257,8 +261,8 @@ export function Queue() {
                     <td>{sample && item.status === "queued" ? copy.queue.analyzing : statusLabel[item.status]}{item.error ? ` — ${item.error}` : ""}</td>
                     <td>
                       <div className="queue-progress">
-                        {item.status !== "paused" && <progress value={pct ?? undefined} max={100} aria-label={progressLabel} />}
-                        <span className="queue-progress-value">{pct === null ? "" : `${formatPercent.format(Math.floor(pct * 10) / 10)}%`}</span>
+                        {item.status !== "paused" && <progress value={pct ?? 0} max={100} aria-label={progressLabel} />}
+                        <span className="queue-progress-value">{pct === null ? "" : formatPct(pct, sample?.estimated)}</span>
                         {canExpand && <button
                           type="button"
                           className="queue-expand"
@@ -266,7 +270,10 @@ export function Queue() {
                           aria-label={expanded ? copy.queue.hideDetails : copy.queue.details}
                           onClick={() => setOpenId(expanded ? null : item.id)}
                         >{expanded ? "▴" : "▾"}</button>}
-                        <span className="muted queue-progress-step">{progressLabel}</span>
+                        <span className="muted queue-progress-step">
+                          {copy.queue.overall}: {pct === null ? "—" : formatPct(pct, sample?.estimated)}
+                          {sample ? ` · ${copy.queue.stepProgress}: ${progressLabel} ${formatPct(stepPct, sample.estimated)}` : ` · ${progressLabel}`}
+                        </span>
                       </div>
                     </td>
                     <td className="eta">{eta && eta > 0 ? formatEta(eta, locale) : copy.queue.etaUnknown}</td>
@@ -283,15 +290,17 @@ export function Queue() {
                   </tr>
                   {expanded && <tr className="queue-details-row">
                     <td colSpan={5}>
-                      <p className="muted queue-details-title">{copy.queue.parallel}</p>
+                      <p className="muted queue-details-title">{copy.queue.overall}: {pct === null ? "—" : formatPct(pct, sample?.estimated)} · {copy.queue.stepProgress}: {progressLabel}{sample ? ` ${formatPct(stepPct, sample.estimated)}` : ""}</p>
+                      {activities.length > 1 && <p className="muted queue-details-title">{copy.queue.parallel}</p>}
                       {activities.length === 0 && <p className="muted">{progressLabel}</p>}
                       <ul className="queue-live">
                         {activities.map((activity) => (
                           <li key={activity.id}>
-                            <span>{copy.queue.steps[activity.step] || activity.step}</span>
+                            <span>{copy.queue.steps[activity.step] || activity.step}{activity.estimated ? ` (${copy.queue.estimated})` : ""}</span>
                             <progress value={activity.percent} max={100} />
-                            <span className="queue-progress-value">{formatPercent.format(Math.floor(activity.percent * 10) / 10)}%</span>
+                            <span className="queue-progress-value" title={activity.estimated ? copy.queue.estimatedHint : undefined}>{formatPct(activity.percent, activity.estimated)}</span>
                             {activity.detail ? <small className="muted">{activity.detail}</small> : null}
+                            {activity.estimated && !activity.detail ? <small className="muted">{copy.queue.estimatedHint}</small> : null}
                           </li>
                         ))}
                       </ul>
