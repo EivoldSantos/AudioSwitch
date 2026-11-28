@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -39,8 +40,9 @@ struct SubtitleDeleter {
     void operator()(AVCodecContext *c) const { avcodec_free_context(&c); }
 };
 
-int64_t first_frame(double seconds, int rate) {
-    return static_cast<int64_t>(std::ceil(seconds * static_cast<double>(rate) - 1e-12));
+int64_t sample_index(double seconds, int rate) {
+    if (seconds <= 0 || rate <= 0) return 0;
+    return std::max<int64_t>(0, std::llround(seconds * static_cast<double>(rate)));
 }
 
 Pcm slice_pcm(const Pcm &in, double start, double end) {
@@ -48,8 +50,8 @@ Pcm slice_pcm(const Pcm &in, double start, double end) {
     out.rate = in.rate;
     out.channels = in.channels;
     const int64_t total = in.frames();
-    int64_t a = std::max<int64_t>(0, first_frame(start, in.rate));
-    int64_t b = std::max<int64_t>(a, first_frame(end, in.rate));
+    int64_t a = std::max<int64_t>(0, sample_index(start, in.rate));
+    int64_t b = std::max<int64_t>(a, sample_index(end, in.rate));
     if (b > total) b = total;
     out.samples.assign(in.samples.begin() + a * in.channels, in.samples.begin() + b * in.channels);
     return out;
@@ -217,28 +219,23 @@ bool apply_atempo(const Pcm &in, double speed, Pcm &out, std::string &error,
     return pull();
 }
 
-Pcm trim_or_pad(const Pcm &in, double target, bool &corrected) {
+Pcm fit_frames(const Pcm &in, int64_t want, bool &corrected) {
     Pcm out = in;
-    const double have = pcm_duration(in);
-    const double gap = target - have;
-    corrected = false;
-    if (std::fabs(gap) * 1000.0 <= 0) return out;
-    const int64_t want = std::max<int64_t>(0, std::llround(target * in.rate));
-    const int64_t have_n = in.frames();
-    if (want > have_n) {
-        out.samples.insert(out.samples.end(), static_cast<size_t>((want - have_n) * in.channels), 0);
-        corrected = true;
-    } else if (want < have_n) {
+    if (want < 0) want = 0;
+    const int64_t have = in.frames();
+    corrected = have != want;
+    if (want > have) {
+        out.samples.insert(out.samples.end(), static_cast<size_t>((want - have) * in.channels), 0);
+    } else if (want < have) {
         out.samples.resize(static_cast<size_t>(want * in.channels));
-        corrected = true;
     }
     return out;
 }
 
 bool process_segment(const Pcm &foreign, const SegmentSpec &spec, int index, bool first, bool last,
                      double first_adjust_ms, double last_adjust_ms, int max_iterations,
-                     double target_precision_ms, SegmentReport &report, Pcm &out, std::string &error,
-                     const std::function<bool(double)> &progress) {
+                     double target_precision_ms, int64_t want_frames, SegmentReport &report, Pcm &out,
+                     std::string &error, const std::function<bool(double)> &progress) {
     double start = spec.foreign_start;
     double end = spec.foreign_end;
     double prepend = 0;
@@ -262,6 +259,8 @@ bool process_segment(const Pcm &foreign, const SegmentSpec &spec, int index, boo
         error = "Invalid segment duration";
         return false;
     }
+    const int64_t want = want_frames >= 0 ? want_frames
+                                          : std::max<int64_t>(0, std::llround(target * foreign.rate));
     double speed = clamp_atempo(foreign_duration / target);
     Pcm sliced = slice_pcm(foreign, start, end);
     if (prepend > 0) {
@@ -270,6 +269,17 @@ bool process_segment(const Pcm &foreign, const SegmentSpec &spec, int index, boo
         sliced = std::move(padded);
     }
     if (append > 0) append_pcm(sliced, silence(foreign.rate, foreign.channels, append));
+
+    // Conteudo ja alinhado: copiar. atempo=1 ainda distorce transientes (WSOLA).
+    if (std::fabs(speed - 1.0) <= 0.001 && std::llabs(sliced.frames() - want) <= std::max<int64_t>(2, foreign.rate / 500)) {
+        out = fit_frames(sliced, want, report.corrected);
+        report.iterations = 0;
+        report.speed = 1.0;
+        report.duration = pcm_duration(out);
+        report.diff_ms = (report.duration - target) * 1000.0;
+        if (progress) progress(1.0);
+        return true;
+    }
 
     Pcm best;
     double best_diff = 1e300;
@@ -292,16 +302,9 @@ bool process_segment(const Pcm &foreign, const SegmentSpec &spec, int index, boo
         if (std::fabs(diff) <= precision) break;
         if (iter + 1 < max_iterations) speed = next_atempo(speed, duration, target);
     }
-    const double gap = target - pcm_duration(best);
-    if (std::fabs(gap) > precision) {
-        bool corrected = false;
-        out = trim_or_pad(best, target, corrected);
-        report.corrected = corrected;
-        report.duration = pcm_duration(out);
-        report.diff_ms = (report.duration - target) * 1000.0;
-    } else {
-        out = best;
-    }
+    out = fit_frames(best, want, report.corrected);
+    report.duration = pcm_duration(out);
+    report.diff_ms = (report.duration - target) * 1000.0;
     return true;
 }
 
@@ -534,7 +537,7 @@ SyncResult sync_audio(const SyncRequest &request) {
     result.sample_rate = foreign.rate;
     result.channels = foreign.channels;
     result.delay_seconds = request.anchors.front().first;
-    result.delay_ms = static_cast<int>(result.delay_seconds * 1000.0);
+    result.delay_ms = static_cast<int>(std::llround(result.delay_seconds * 1000.0));
     result.expected = request.anchors.back().first - request.anchors.front().first;
 
     Pcm concatenated;
@@ -546,6 +549,7 @@ SyncResult sync_audio(const SyncRequest &request) {
         total += std::max(0.0, request.anchors[i + 1].second - request.anchors[i].second);
     }
     double processed = 0;
+    const double first_ref = request.anchors.front().first;
     for (int i = 0; i < n; ++i) {
         if (request.cancel && request.cancel()) {
             result.error = "cancelled";
@@ -563,8 +567,11 @@ SyncResult sync_audio(const SyncRequest &request) {
             if (request.progress && total > 0) request.progress((processed + span * fraction) / total * 0.98);
             return !request.cancel || !request.cancel();
         };
+        const int64_t start_i = sample_index(spec.ref_start - first_ref, foreign.rate);
+        const int64_t end_i = sample_index(spec.ref_end - first_ref, foreign.rate);
+        const int64_t want = std::max<int64_t>(0, end_i - start_i);
         if (!process_segment(foreign, spec, i + 1, i == 0, i + 1 == n, request.first_adjust_ms,
-                             request.last_adjust_ms, request.max_iterations, request.target_precision_ms, report,
+                             request.last_adjust_ms, request.max_iterations, request.target_precision_ms, want, report,
                              piece, result.error, report_progress)) {
             return result;
         }
@@ -575,8 +582,8 @@ SyncResult sync_audio(const SyncRequest &request) {
     }
     result.content_duration = pcm_duration(concatenated);
     Pcm final_pcm = concatenated;
-    if (result.delay_seconds >= kMinDelayS && result.delay_ms > 0) {
-        Pcm delayed = silence(foreign.rate, foreign.channels, result.delay_ms / 1000.0);
+    if (result.delay_seconds >= kMinDelayS) {
+        Pcm delayed = silence(foreign.rate, foreign.channels, result.delay_seconds);
         append_pcm(delayed, concatenated);
         final_pcm = delayed;
         final_pcm.rate = foreign.rate;
