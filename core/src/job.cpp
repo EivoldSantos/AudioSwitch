@@ -20,6 +20,7 @@
 #include "hw/hw_types.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -283,34 +284,118 @@ struct ProgressActivity {
     std::string step;
     double percent = 0;
     std::string detail;
+    bool estimated = false;
 };
 
 struct ProgressSample {
     std::string step;
     double percent = 0;
+    double step_percent = 0;
+    bool estimated = false;
     std::vector<ProgressActivity> activities;
 };
 
 std::mutex progress_mutex;
 std::map<std::string, ProgressSample> active_progress;
 
-int step_rank(std::string_view step) {
-    if (step == "probe_ref" || step == "probe_foreign" || step == "select_tracks") return 1;
+enum class ProgressLane : int {
+    Probe = 0,
+    Audio,
+    Scenes,
+    Compare,
+    Sample,
+    Segments,
+    Sync,
+    Subtitles,
+    Encode,
+    Upmix,
+    Mux,
+    Publish,
+    Count
+};
+
+constexpr int kLaneCount = static_cast<int>(ProgressLane::Count);
+
+// Weights sum to 100. Criteria for tasks without native producer progress:
+// - Probe / segments: binary 0 then 1 (work is short or instantaneous).
+// - Encode / upmix: PTS vs duration when the demuxer knows it; otherwise bytes
+//   read vs file size, marked estimated so the UI does not imply false precision.
+// - Mux: packet byte position vs input size.
+// Unused lanes (no upmix, cache hit, no subtitles) are completed only when that
+// phase is reached or known-skipped — never at job start — so overall begins at 0%.
+constexpr double kLaneWeight[kLaneCount] = {
+    2,  // probe
+    12, // audio extract
+    36, // scene analysis (typically longest)
+    8,  // compare
+    4,  // uniform sample
+    1,  // segment math
+    12, // sync wav
+    3,  // subtitles
+    4,  // encode foreign audio
+    12, // upmix / Atmos
+    5,  // mux
+    1   // publish
+};
+
+const char *lane_name(ProgressLane lane) {
+    switch (lane) {
+    case ProgressLane::Probe:
+        return "probe";
+    case ProgressLane::Audio:
+        return "audio";
+    case ProgressLane::Scenes:
+        return "scenes";
+    case ProgressLane::Compare:
+        return "compare";
+    case ProgressLane::Sample:
+        return "sample";
+    case ProgressLane::Segments:
+        return "segments";
+    case ProgressLane::Sync:
+        return "sync";
+    case ProgressLane::Subtitles:
+        return "subtitles";
+    case ProgressLane::Encode:
+        return "encode";
+    case ProgressLane::Upmix:
+        return "upmix";
+    case ProgressLane::Mux:
+        return "mux";
+    case ProgressLane::Publish:
+        return "publish";
+    default:
+        return "unknown";
+    }
+}
+
+ProgressLane lane_for_step(std::string_view step) {
+    if (step == "probe_ref" || step == "probe_foreign" || step == "select_tracks") return ProgressLane::Probe;
     if (step == "audio" || step == "read_ref_audio" || step == "scan_ref_audio" || step == "read_foreign_audio" ||
         step == "scan_foreign_audio")
-        return 2;
-    if (step == "load_anchors" || step == "scenes" || step == "scenes_ref" || step == "scenes_foreign") return 3;
-    if (step == "compare_scenes" || step == "sample_scenes") return 4;
-    if (step == "compute_segments") return 5;
-    if (step == "sync_audio" || step == "process_subtitles") return 6;
-    if (step == "wait_mux" || step == "upmix_audio" || step == "encode_audio" || step == "mux_streams") return 7;
-    if (step == "publish" || step == "export_tracks" || step == "finalize") return 8;
-    return 0;
+        return ProgressLane::Audio;
+    if (step == "load_anchors" || step == "scenes" || step == "scenes_ref" || step == "scenes_foreign")
+        return ProgressLane::Scenes;
+    if (step == "compare_scenes") return ProgressLane::Compare;
+    if (step == "sample_scenes") return ProgressLane::Sample;
+    if (step == "compute_segments") return ProgressLane::Segments;
+    if (step == "sync_audio") return ProgressLane::Sync;
+    if (step == "process_subtitles") return ProgressLane::Subtitles;
+    if (step == "encode_audio") return ProgressLane::Encode;
+    if (step == "upmix_audio") return ProgressLane::Upmix;
+    if (step == "mux_streams" || step == "wait_mux") return ProgressLane::Mux;
+    return ProgressLane::Publish;
 }
+
+int progress_bucket(double percent) { return static_cast<int>(std::floor(std::max(0.0, percent) / 5.0)); }
 
 class JobProgress {
 public:
-    explicit JobProgress(const std::string &id) : id_(id) {}
+    explicit JobProgress(const std::string &id) : id_(id) {
+        step_ = "probe_ref";
+        publish();
+        log_event("Progress started");
+    }
     ~JobProgress() {
         {
             std::lock_guard<std::mutex> self(mu_);
@@ -320,43 +405,92 @@ public:
         active_progress.erase(id_);
     }
 
-    void report(const char *step, double percent) {
-        using namespace std::chrono;
+    void set_lane(ProgressLane lane, double fraction, const char *step, bool estimated = false) {
         std::lock_guard<std::mutex> self(mu_);
-        percent = std::clamp(percent, percent_, 99.0);
-        const int incoming = step_rank(step);
-        const int current = step_rank(step_);
-        const bool step_changed = incoming >= current && step_ != step;
-        const bool moved = step_changed || percent - percent_ >= 0.01;
-        if (step_changed) {
-            for (auto it = activities_.begin(); it != activities_.end();) {
-                if (step_rank(it->second.step) < incoming) it = activities_.erase(it);
-                else ++it;
-            }
-            step_ = step;
-        }
-        percent_ = percent;
-        if (moved) maybe_publish(step_changed || percent_ >= 98.5);
+        apply_lane(lane, fraction, step, estimated);
     }
 
-    void activity(const char *id, const char *step, double percent, std::string detail = {}) {
+    void complete(ProgressLane lane, const char *step, const char *reason) {
+        std::lock_guard<std::mutex> self(mu_);
+        const double before = percent_;
+        apply_lane(lane, 1.0, step, false);
+        if (percent_ - before >= 0.05) {
+            json extra = {{"percent", percent_},
+                          {"step", step_},
+                          {"stepPercent", step_percent_},
+                          {"lane", lane_name(lane)},
+                          {"reason", reason ? reason : "skipped"}};
+            diag::emit(diag::Level::Info, "job", step_.c_str(), "Progress skipped", extra, id_, {});
+        }
+    }
+
+    void activity(const char *id, const char *step, double percent, std::string detail = {}, bool estimated = false) {
         std::lock_guard<std::mutex> self(mu_);
         const bool fresh = activities_.find(id) == activities_.end() || activities_[id].step != step;
         const double clamped = std::clamp(percent, 0.0, 100.0);
-        ProgressActivity row{id, step, clamped, std::move(detail)};
+        ProgressActivity row{id, step, clamped, std::move(detail), estimated};
         activities_[id] = std::move(row);
         maybe_publish(fresh || clamped >= 99.5);
     }
 
-    auto range(const char *step, double from, double to) {
-        report(step, from);
-        return [this, step, from, to](double fraction) {
-            report(step, from + std::clamp(fraction, 0.0, 1.0) * (to - from));
-            activity(step, step, std::clamp(fraction, 0.0, 1.0) * 100.0);
+    auto range(ProgressLane lane, const char *step, bool estimated = false) {
+        set_lane(lane, 0, step, estimated);
+        return [this, lane, step, estimated](double fraction) {
+            const double f = std::clamp(fraction, 0.0, 1.0);
+            set_lane(lane, f, step, estimated);
+            activity(step, step, f * 100.0, {}, estimated);
         };
     }
 
 private:
+    void apply_lane(ProgressLane lane, double fraction, const char *step, bool estimated) {
+        const int index = static_cast<int>(lane);
+        fraction = std::clamp(fraction, lanes_[static_cast<size_t>(index)], 1.0);
+        const double prev_overall = percent_;
+        const std::string prev_step = step_;
+        lanes_[static_cast<size_t>(index)] = fraction;
+        if (estimated) estimated_[static_cast<size_t>(index)] = true;
+        else if (fraction >= 1.0) estimated_[static_cast<size_t>(index)] = false;
+
+        double overall = 0;
+        bool any_estimated = false;
+        for (int i = 0; i < kLaneCount; ++i) {
+            overall += kLaneWeight[i] * lanes_[static_cast<size_t>(i)];
+            if (estimated_[static_cast<size_t>(i)] && lanes_[static_cast<size_t>(i)] > 0.0 &&
+                lanes_[static_cast<size_t>(i)] < 1.0)
+                any_estimated = true;
+        }
+        percent_ = std::max(prev_overall, std::min(100.0, overall));
+        if (step && *step) {
+            step_ = step;
+            step_percent_ = fraction * 100.0;
+        }
+        estimated_overall_ = any_estimated;
+
+        const bool step_changed = step_ != prev_step;
+        if (step_changed) {
+            for (auto it = activities_.begin(); it != activities_.end();) {
+                const ProgressLane other = lane_for_step(it->second.step);
+                const int other_i = static_cast<int>(other);
+                if (other_i < index && lanes_[static_cast<size_t>(other_i)] >= 1.0) it = activities_.erase(it);
+                else ++it;
+            }
+        }
+        const bool moved = step_changed || percent_ - prev_overall >= 0.01;
+        if (moved) {
+            if (step_changed || progress_bucket(percent_) != progress_bucket(prev_overall)) log_event("Progress");
+            maybe_publish(step_changed || percent_ >= 98.5);
+        }
+    }
+
+    void log_event(const char *message) {
+        json extra = {{"percent", percent_},
+                      {"step", step_},
+                      {"stepPercent", step_percent_},
+                      {"estimated", estimated_overall_}};
+        diag::emit(diag::Level::Info, "job", step_.c_str(), message, extra, id_, {});
+    }
+
     void maybe_publish(bool force) {
         using namespace std::chrono;
         const auto now = steady_clock::now();
@@ -374,12 +508,17 @@ private:
         list.reserve(activities_.size());
         for (const auto &item : activities_) list.push_back(item.second);
         std::lock_guard<std::mutex> lock(progress_mutex);
-        active_progress.insert_or_assign(id_, ProgressSample{step_, percent_, std::move(list)});
+        active_progress.insert_or_assign(
+            id_, ProgressSample{step_, percent_, step_percent_, estimated_overall_, std::move(list)});
     }
 
     std::string id_;
     std::string step_;
     double percent_ = 0;
+    double step_percent_ = 0;
+    bool estimated_overall_ = false;
+    std::array<double, kLaneCount> lanes_{};
+    std::array<bool, kLaneCount> estimated_{};
     std::map<std::string, ProgressActivity> activities_;
     std::chrono::steady_clock::time_point last_publish_{};
     bool dirty_ = false;
@@ -529,7 +668,10 @@ int foreign_audio_workers(const JobConfig &config, int track_count) {
 
 json append_uniform_samples(const JobConfig &config, const temporal::AudioBounds &audio, json &anchors,
                             const std::string &id, JobProgress &progress) {
-    if (config.uniform_interval <= 0) return json{{"ok", true}};
+    if (config.uniform_interval <= 0) {
+        progress.complete(ProgressLane::Sample, "sample_scenes", "disabled");
+        return json{{"ok", true}};
+    }
     visual::UniformOptions uniform;
     uniform.interval = config.uniform_interval;
     uniform.match_threshold = config.uniform_match_threshold;
@@ -544,7 +686,7 @@ json append_uniform_samples(const JobConfig &config, const temporal::AudioBounds
     bounds.foreign_end = audio.foreign_end;
     std::vector<std::pair<double, double>> existing;
     for (const auto &item : anchors) existing.emplace_back(item["ref"].get<double>(), item["foreign"].get<double>());
-    auto sample_report = progress.range("sample_scenes", 55, 63);
+    auto sample_report = progress.range(ProgressLane::Sample, "sample_scenes");
     auto sampled = visual::sample_uniform(config.ref, config.foreign, existing, bounds, uniform,
                                           [&](double fraction) {
                                               sample_report(fraction);
@@ -617,7 +759,7 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     pin_parallel_scene_devices(ref_request, foreign_request, hw_mode, ref_spec, foreign_spec);
     progress.activity("scenes_ref", "scenes_ref", 0);
     progress.activity("scenes_foreign", "scenes_foreign", 0);
-    progress.report("scenes", 20);
+    progress.set_lane(ProgressLane::Scenes, 0, "scenes");
     std::atomic<double> ref_frac{0};
     std::atomic<double> foreign_frac{0};
     std::mutex report_mu;
@@ -625,7 +767,7 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
         std::lock_guard<std::mutex> lock(report_mu);
         progress.activity("scenes_ref", "scenes_ref", 100.0 * ref_frac.load());
         progress.activity("scenes_foreign", "scenes_foreign", 100.0 * foreign_frac.load());
-        progress.report("scenes", 20.0 + 12.0 * (ref_frac.load() + foreign_frac.load()));
+        progress.set_lane(ProgressLane::Scenes, (ref_frac.load() + foreign_frac.load()) / 2.0, "scenes");
     };
     auto make_prog = [&](std::atomic<double> *slot) {
         return [slot, &tick, &id](double fraction) {
@@ -807,7 +949,7 @@ json visual_anchors(const JobConfig &config, const temporal::AudioBounds &audio,
     if (!foreign.error.empty()) return failure("extract_failed", foreign.error);
     if (ref.frames.empty()) return failure("extract_failed", "Frame extraction yielded zero frames or timestamps");
     options.ref_duration = ref.duration;
-    auto compare_report = progress.range("compare_scenes", 44, config.uniform_interval > 0 ? 55 : 63);
+    auto compare_report = progress.range(ProgressLane::Compare, "compare_scenes");
     options.progress = [&](double fraction) {
         compare_report(fraction);
         return !cancel_requested(id);
@@ -932,14 +1074,14 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     save_row(id, "analyzing", "prepare", config, checkpoint, {});
     if (auto halt = halt_if_requested(id, config, checkpoint, "prepare"); halt.contains("status")) return halt;
     JobProgress progress(id);
-    progress.report("probe_ref", 0);
+    progress.set_lane(ProgressLane::Probe, 0, "probe_ref");
     const json ref_probe = probe_media(config.ref);
-    progress.report("probe_foreign", 1);
+    progress.set_lane(ProgressLane::Probe, 0.5, "probe_foreign");
     const json foreign_probe = probe_media(config.foreign);
     if (ref_probe["ok"] != true) return fail("probe_failed", "Cannot probe reference", "probe");
     if (foreign_probe["ok"] != true) return fail("probe_failed", "Cannot probe foreign", "probe");
 
-    progress.report("select_tracks", 2);
+    progress.set_lane(ProgressLane::Probe, 1, "select_tracks");
     tracks::SelectRequest select;
     for (const auto &item : foreign_probe["streams"]) select.streams.push_back(stream_from_json(item));
     select.foreign_tracks = config.foreign_tracks;
@@ -1130,7 +1272,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         for (double value : unit_frac) sum += value;
         const double audio_pct = 100.0 * sum / static_cast<double>(units);
         progress.activity("audio", "audio", audio_pct);
-        progress.report("audio", 3.0 + 17.0 * sum / static_cast<double>(units));
+        progress.set_lane(ProgressLane::Audio, sum / static_cast<double>(units), "audio");
     };
     auto cancel_fn = [&] { return cancel_requested(id); };
 
@@ -1161,6 +1303,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     ref_thread.join();
     for (auto &worker : pool) worker.join();
     audio_done.store(true);
+    progress.set_lane(ProgressLane::Audio, 1, "audio");
 
     auto join_visual = [&] {
         if (visual_thread.joinable()) visual_thread.join();
@@ -1233,6 +1376,18 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
             warnings.push_back({{"code", "cache_write_failed"}, {"message", cache_error}});
         }
         checkpoint["cache"] = "miss";
+        auto extra = append_uniform_samples(config, audio_bounds, anchors, id, progress);
+        if (extra.value("ok", false) != true) {
+            const auto code = extra["error"]["code"].get<std::string>();
+            if (code == "cancelled") return cancelled_result(id, config, checkpoint, "matching");
+            return fail(code.c_str(), extra["error"]["message"].get<std::string>(), "matching");
+        }
+    }
+    if (!run_visual) {
+        const char *reason = resume_matching ? "resume" : "cache_hit";
+        progress.complete(ProgressLane::Scenes, "load_anchors", reason);
+        progress.complete(ProgressLane::Compare, "load_anchors", reason);
+        progress.complete(ProgressLane::Sample, "load_anchors", reason);
     }
     if (!config.force_sync_points.empty()) {
         auto forced = temporal::parse_force_points(config.force_sync_points);
@@ -1250,7 +1405,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         }
     }
 
-    progress.report("compute_segments", 63);
+    progress.set_lane(ProgressLane::Segments, 1, "compute_segments");
     temporal::SegmentRequest segments;
     segments.policy = temporal::Policy::Legacy;
     segments.audio = audio_bounds;
@@ -1278,6 +1433,8 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     save_row(id, "analyzing", "matching", config, checkpoint, {});
     if (auto halt = halt_if_requested(id, config, checkpoint, "matching"); halt.contains("status")) return halt;
     if (config.pause_after == "matching") {
+        log_job(diag::Level::Info, "matching", "Paused after matching for diagnostic review", config,
+                {{"reviewBeforeRender", config.review_before_render}, {"pauseAfter", config.pause_after}});
         save_row(id, "paused", "matching", config, checkpoint, {});
         return {{"schemaVersion", 1},
                 {"ok", true},
@@ -1286,12 +1443,21 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
                 {"stage", "matching"},
                 {"checkpoint", checkpoint}};
     }
+    log_job(diag::Level::Info, "matching", "Continuing pipeline without diagnostic pause", config,
+            {{"reviewBeforeRender", config.review_before_render}});
 
     save_row(id, "rendering", "audio", config, checkpoint, {});
     if (auto halt = halt_if_requested(id, config, checkpoint, "audio"); halt.contains("status")) return halt;
     std::vector<mux::AddedTrack> synced_audio;
     std::vector<std::pair<double, double>> times;
     for (const auto &anchor : segmented.anchors) times.emplace_back(anchor.ref, anchor.foreign);
+    int mux_track_count = 0;
+    for (const auto &item : foreign_wavs) {
+        if (std::find(mux_foreign_indices.begin(), mux_foreign_indices.end(), item.first.stream_index) !=
+            mux_foreign_indices.end())
+            ++mux_track_count;
+    }
+    if (mux_track_count <= 0) progress.complete(ProgressLane::Sync, "sync_audio", "no_tracks");
     int out_n = 0;
     for (const auto &item : foreign_wavs) {
         if (std::find(mux_foreign_indices.begin(), mux_foreign_indices.end(), item.first.stream_index) ==
@@ -1308,8 +1474,13 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         sync.first_adjust_ms = config.first_segment_adjust;
         sync.last_adjust_ms = config.last_segment_adjust;
         sync.cancel = [&] { return cancel_requested(id); };
-        const double share = 17.0 / foreign_wavs.size();
-        sync.progress = progress.range("sync_audio", 64 + out_n * share, 64 + (out_n + 1) * share);
+        const int track_i = out_n;
+        const double denom = static_cast<double>(std::max(1, mux_track_count));
+        sync.progress = [&progress, track_i, denom](double fraction) {
+            const double f = std::clamp(fraction, 0.0, 1.0);
+            progress.set_lane(ProgressLane::Sync, (static_cast<double>(track_i) + f) / denom, "sync_audio");
+            progress.activity("sync_audio", "sync_audio", f * 100.0);
+        };
         auto result = audio::sync_audio(sync);
         if (result.error == "cancelled") return cancelled_result(id, config, checkpoint, "audio");
         if (!result.ok) return fail("sync_failed", result.error, "audio");
@@ -1337,7 +1508,7 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         request.anchors = times;
         request.remap = true;
         request.cancel = [&] { return cancel_requested(id); };
-        request.progress = progress.range("process_subtitles", 81, 85);
+        request.progress = progress.range(ProgressLane::Subtitles, "process_subtitles");
         auto extracted = audio::extract_subtitles(request);
         if (extracted.error == "cancelled") return cancelled_result(id, config, checkpoint, "subtitles");
         if (extracted.ok) {
@@ -1378,6 +1549,9 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
                 }
             }
         }
+        progress.set_lane(ProgressLane::Subtitles, 1, "process_subtitles");
+    } else {
+        progress.complete(ProgressLane::Subtitles, "process_subtitles", "disabled");
     }
 
     save_row(id, "publishing", "mux", config, checkpoint, {});
@@ -1399,17 +1573,33 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
     mux_request.upmix_bitrate = config.upmix_bitrate;
     mux_request.upmix_work_dir = work;
     mux_request.cancel = [&] { return cancel_requested(id); };
-    progress.report("wait_mux", 85);
+    if (mux_request.upmix.empty()) progress.complete(ProgressLane::Upmix, "upmix_audio", "disabled");
+    if (config.mux_codec == "copy" || config.mux_codec == "pcm_s16le")
+        progress.complete(ProgressLane::Encode, "encode_audio", "copy");
+    progress.set_lane(ProgressLane::Mux, 0, "wait_mux");
     mux_request.progress = [&](const char *step, double fraction) {
-        if (std::string_view(step) == "upmix_audio") progress.report(step, 87 + fraction * 3);
-        else if (std::string_view(step) == "encode_audio")
-            progress.report(step, 85 + fraction * (mux_request.upmix.empty() ? 5 : 2));
-        else if (std::string_view(step) == "mux_streams") progress.report(step, 90 + fraction * 7);
-        else progress.report(step, 97);
+        const double f = std::clamp(fraction, 0.0, 1.0);
+        const std::string_view name(step ? step : "");
+        if (name == "upmix_audio") {
+            progress.set_lane(ProgressLane::Upmix, f, step);
+            progress.activity("upmix_audio", step, f * 100.0);
+        } else if (name == "encode_audio") {
+            progress.set_lane(ProgressLane::Encode, f, step);
+            progress.activity("encode_audio", step, f * 100.0);
+        } else if (name == "mux_streams") {
+            progress.set_lane(ProgressLane::Mux, f, step);
+            progress.activity("mux_streams", step, f * 100.0);
+        } else {
+            progress.set_lane(ProgressLane::Publish, f, step);
+            progress.activity(step, step, f * 100.0);
+        }
     };
     auto muxed = mux::mux(mux_request);
     if (muxed.error_code == "cancelled") return cancelled_result(id, config, checkpoint, "mux");
     if (!muxed.ok) return fail(muxed.error_code.c_str(), muxed.error, "mux");
+    progress.complete(ProgressLane::Encode, "encode_audio", "mux_done");
+    progress.complete(ProgressLane::Upmix, "upmix_audio", "mux_done");
+    progress.set_lane(ProgressLane::Mux, 1, "mux_streams");
     checkpoint["published"] = true;
     checkpoint["publishedPath"] = config.output;
 
@@ -1422,12 +1612,12 @@ json run_job_with(JobConfig config, json checkpoint, bool skip_matching) {
         if (mux_request.filter_reference_audio) {
             extract.retained_reference_audio_count = static_cast<int>(mux_request.keep_reference_audio.size());
         }
-        extract.progress = progress.range("export_tracks", 98, 99);
+        extract.progress = progress.range(ProgressLane::Publish, "export_tracks");
         auto extracted = mux::extract_synced(extract);
         if (!extracted.ok) return fail(extracted.error_code.c_str(), extracted.error, "extract");
         if (config.delete_after_extract) mux::remove_file(config.output);
     }
-    progress.report("finalize", 99);
+    progress.set_lane(ProgressLane::Publish, 1, "finalize");
     if (!config.output_csv.empty()) {
         const auto csv = csv_text(segmented.segments);
         std::string csv_error;
@@ -1463,17 +1653,25 @@ json progress_snapshot() {
     for (const auto &[id, sample] : active_progress) {
         json activities = json::array();
         for (const auto &item : sample.activities) {
-            json row = {{"id", item.id}, {"step", item.step}, {"percent", item.percent}};
+            json row = {{"id", item.id}, {"step", item.step}, {"percent", item.percent}, {"estimated", item.estimated}};
             if (!item.detail.empty()) row["detail"] = item.detail;
             activities.push_back(std::move(row));
         }
-        jobs[id] = {{"step", sample.step}, {"percent", sample.percent}, {"activities", std::move(activities)}};
+        jobs[id] = {{"step", sample.step},
+                    {"percent", sample.percent},
+                    {"stepPercent", sample.step_percent},
+                    {"estimated", sample.estimated},
+                    {"activities", std::move(activities)}};
     }
     return {{"schemaVersion", 1}, {"ok", true}, {"progress", std::move(jobs)}};
 }
 
 json run_job(JobConfig config) {
-    if (config.review_before_render && config.pause_after.empty()) config.pause_after = "matching";
+    if (config.review_before_render && config.pause_after.empty()) {
+        config.pause_after = "matching";
+        log_job(diag::Level::Info, "start", "Interactive review requested; will pause after matching", config,
+                {{"reviewBeforeRender", true}, {"pauseAfter", "matching"}});
+    }
     json checkpoint = json::object();
     bool skip = false;
     if (!config.db_path.empty() && !config.job_id.empty()) {
@@ -1514,7 +1712,11 @@ json enqueue_job(JobConfig config) {
     json checkpoint = json::object();
     save_row(id, "queued", "queued", config, checkpoint, {});
     log_job(diag::Level::Info, "queued", "Job enqueued", config,
-            {{"status", "queued"}, {"input", {{"ref", config.ref}, {"foreign", config.foreign}}}, {"output", config.output}});
+            {{"status", "queued"},
+             {"reviewBeforeRender", config.review_before_render},
+             {"pauseAfter", config.pause_after},
+             {"input", {{"ref", config.ref}, {"foreign", config.foreign}}},
+             {"output", config.output}});
     return {{"schemaVersion", 1},
             {"ok", true},
             {"id", id},

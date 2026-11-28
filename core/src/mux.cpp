@@ -33,7 +33,9 @@ extern "C" {
 #include <libavutil/audio_fifo.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/hash.h>
+#include <libavutil/mathematics.h>
 #include <libavutil/opt.h>
+#include <libavutil/rational.h>
 #include <libswresample/swresample.h>
 }
 
@@ -398,6 +400,19 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
     int64_t next_pts = 0;
     double total_seconds = 0;
     if (input->duration > 0) total_seconds = static_cast<double>(input->duration) / AV_TIME_BASE;
+    else if (in_stream && in_stream->duration > 0 && in_stream->time_base.den > 0)
+        total_seconds = static_cast<double>(in_stream->duration) * av_q2d(in_stream->time_base);
+    const int64_t file_size = input->pb ? avio_size(input->pb) : -1;
+    if (total_seconds <= 0 && file_size > 0 && in_stream && in_stream->codecpar) {
+        const AVCodecParameters *par = in_stream->codecpar;
+        const int channels = par->ch_layout.nb_channels > 0 ? par->ch_layout.nb_channels : 2;
+        int bits = par->bits_per_coded_sample > 0 ? par->bits_per_coded_sample : par->bits_per_raw_sample;
+        if (bits <= 0) bits = 16;
+        if (par->sample_rate > 0 && channels > 0 && bits > 0) {
+            const double bytes_per_sec = static_cast<double>(par->sample_rate) * channels * (bits / 8.0);
+            if (bytes_per_sec > 0) total_seconds = static_cast<double>(file_size) / bytes_per_sec;
+        }
+    }
     auto last_report = std::chrono::steady_clock::now() - std::chrono::seconds(1);
     auto report = [&](double fraction) {
         if (!progress) return;
@@ -544,6 +559,7 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
             av_packet_unref(in_packet.get());
             continue;
         }
+        const int64_t packet_pos = in_packet->pos;
         status = avcodec_send_packet(dec.get(), in_packet.get());
         av_packet_unref(in_packet.get());
         if (status < 0) {
@@ -551,7 +567,11 @@ bool encode_wav(const std::string &wav_path, const std::string &out_path, AVCode
             return false;
         }
         if (!drain_decoder()) return false;
-        if (total_seconds > 0 && enc->sample_rate > 0) report((static_cast<double>(next_pts) / enc->sample_rate) / total_seconds);
+        if (total_seconds > 0 && enc->sample_rate > 0) {
+            report((static_cast<double>(next_pts) / enc->sample_rate) / total_seconds);
+        } else if (file_size > 0 && packet_pos >= 0) {
+            report(static_cast<double>(packet_pos) / static_cast<double>(file_size));
+        }
     }
     status = avcodec_send_packet(dec.get(), nullptr);
     if (upmix && status < 0 && status != AVERROR_EOF) {
