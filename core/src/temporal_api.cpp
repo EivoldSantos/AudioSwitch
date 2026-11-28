@@ -166,7 +166,8 @@ json compute_segments(const char *text) {
                   {"skippedOutside", result.stats.skipped_outside},
                   {"skippedShortRef", result.stats.skipped_short_ref},
                   {"skippedPercentDiff", result.stats.skipped_percent_diff},
-                  {"skippedConflict", result.stats.skipped_conflict}};
+                  {"skippedConflict", result.stats.skipped_conflict},
+                  {"skippedOffsetOutlier", result.stats.skipped_offset_outlier}};
     if (!result.ok) {
         json out = failure(result.error_code.c_str(), result.error_message);
         out["rejected"] = std::move(rejected);

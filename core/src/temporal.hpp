@@ -62,6 +62,7 @@ struct Stats {
     int skipped_short_ref = 0;
     int skipped_percent_diff = 0;
     int skipped_conflict = 0;
+    int skipped_offset_outlier = 0;
 };
 
 struct Conflict {

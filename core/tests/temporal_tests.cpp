@@ -176,6 +176,40 @@ static void test_manual_edit_fixes_cut() {
     CHECK(outside_cut >= 2);
 }
 
+static void test_offset_outlier_isolated() {
+    auto request = base_request(t::Policy::Legacy);
+    request.audio = {0.0, 120.0, 0.04, 120.04};
+    request.min_segment_duration = 5.0;
+    for (double ref : {10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0}) {
+        request.anchors.push_back(visual(ref, ref + 0.04));
+    }
+    request.anchors.push_back(visual(55.0, 55.8));  // falso match ~0.8 s
+    auto result = t::compute_segments(request);
+    CHECK(result.ok);
+    CHECK(result.stats.skipped_offset_outlier >= 1);
+    bool dropped = false;
+    for (const auto &r : result.rejected) dropped |= r.reason == "offset_outlier" && near(r.anchor.ref, 55.0);
+    CHECK(dropped);
+    for (const auto &s : result.segments) CHECK(near(s.speed_factor, 1.0, 1e-3));
+}
+
+static void test_offset_outlier_keeps_real_cut() {
+    // Recap de 30 s: a segunda metade muda de offset em bloco. MAD cresce e os dois modos ficam.
+    auto request = base_request(t::Policy::Legacy);
+    request.audio = {0.0, 120.0, 0.0, 150.0};
+    request.min_segment_duration = 5.0;
+    for (double ref : {10.0, 20.0, 30.0, 40.0, 50.0}) request.anchors.push_back(visual(ref, ref));
+    for (double ref : {70.0, 80.0, 90.0, 100.0, 110.0}) request.anchors.push_back(visual(ref, ref + 30.0));
+    auto result = t::compute_segments(request);
+    CHECK(result.ok);
+    CHECK(result.stats.skipped_offset_outlier == 0);
+    bool saw_cut = false;
+    for (const auto &s : result.segments) {
+        if (s.ref_start < 70.0 && s.ref_end > 50.0) saw_cut = true;
+    }
+    CHECK(saw_cut || result.segments.size() >= 2);
+}
+
 static void test_validation() {
     std::vector<t::Anchor> anchors = {visual(10, 12), visual(20, 8), visual(30, 40), visual(46, 50), visual(50, -1)};
     auto conflicts = t::validate_anchors(anchors, 45.0, 60.0);
@@ -237,6 +271,8 @@ int main() {
     test_project_manual_precedence();
     test_project_rejects_conflicting_manual();
     test_manual_edit_fixes_cut();
+    test_offset_outlier_isolated();
+    test_offset_outlier_keeps_real_cut();
     test_validation();
     test_abi();
     if (failures) {

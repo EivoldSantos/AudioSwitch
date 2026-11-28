@@ -86,6 +86,14 @@ bool same_point(const Anchor &a, const Anchor &b) {
     return a.ref == b.ref && a.foreign == b.foreign;
 }
 
+double median_of(std::vector<double> values) {
+    if (values.empty()) return 0;
+    std::sort(values.begin(), values.end());
+    const size_t n = values.size();
+    if (n % 2) return values[n / 2];
+    return 0.5 * (values[n / 2 - 1] + values[n / 2]);
+}
+
 Rejected reject(const Anchor &anchor, const char *reason, std::string detail) {
     return {anchor, reason, std::move(detail)};
 }
@@ -298,6 +306,43 @@ SegmentResult compute_segments(const SegmentRequest &request) {
     });
     result.stats.started_with = static_cast<int>(all.size());
 
+    // Filtro 0: ancora visual cujo atraso (foreign-ref) e um outlier isolado.
+    // Cortes reais mudam o atraso de um bloco inteiro e o MAD cresce com eles;
+    // um falso match de ~10 s no meio de um offset estavel e descartado.
+    {
+        std::vector<double> offsets;
+        for (size_t i = 1; i + 1 < all.size(); ++i) {
+            if (all[i].origin == Origin::Visual) offsets.push_back(all[i].foreign - all[i].ref);
+        }
+        if (offsets.size() >= 5) {
+            const double med = median_of(offsets);
+            std::vector<double> absdev;
+            absdev.reserve(offsets.size());
+            for (double offset : offsets) absdev.push_back(std::fabs(offset - med));
+            const double mad = median_of(std::move(absdev));
+            const double limit = std::max(0.15, 6.0 * mad);
+            std::vector<Anchor> filtered;
+            filtered.reserve(all.size());
+            filtered.push_back(all.front());
+            for (size_t i = 1; i + 1 < all.size(); ++i) {
+                if (all[i].origin == Origin::Visual) {
+                    const double offset = all[i].foreign - all[i].ref;
+                    if (std::fabs(offset - med) > limit) {
+                        result.rejected.push_back(reject(
+                            all[i], "offset_outlier",
+                            "Offset of " + fixed(offset * 1000.0, 1) + "ms departs from median " +
+                                fixed(med * 1000.0, 1) + "ms by more than " + fixed(limit * 1000.0, 0) + "ms"));
+                        ++result.stats.skipped_offset_outlier;
+                        continue;
+                    }
+                }
+                filtered.push_back(all[i]);
+            }
+            filtered.push_back(all.back());
+            all = std::move(filtered);
+        }
+    }
+
     // Filtro 1: duracao minima do segmento na referencia. Pontos forcados passam sempre.
     std::vector<Anchor> kept;
     kept.push_back(all.front());
@@ -321,32 +366,33 @@ SegmentResult compute_segments(const SegmentRequest &request) {
         kept.push_back(all.back());
     }
 
-    // Filtro 2: diferenca percentual maxima entre as duracoes. O legado mede cada
-    // segmento entre vizinhos de `kept`, nao a partir da ultima ancora aceita.
+    // Filtro 2: diferenca percentual maxima. Mede o segmento que seria renderizado
+    // (contra a ultima ancora aceita), nao contra um vizinho ja rejeitado.
     std::vector<Anchor> final_anchors;
     final_anchors.push_back(kept.front());
-    for (size_t i = 0; i + 1 < kept.size(); ++i) {
-        const double ref_duration = kept[i + 1].ref - kept[i].ref;
-        const double foreign_duration = kept[i + 1].foreign - kept[i].foreign;
-        if (forced_ref_times.count(kept[i + 1].ref) > 0) {
-            final_anchors.push_back(kept[i + 1]);
+    for (size_t i = 1; i < kept.size(); ++i) {
+        const bool forced = forced_ref_times.count(kept[i].ref) > 0;
+        const double ref_duration = kept[i].ref - final_anchors.back().ref;
+        const double foreign_duration = kept[i].foreign - final_anchors.back().foreign;
+        if (forced) {
+            final_anchors.push_back(kept[i]);
         } else if (ref_duration > 1e-6) {
             const double percent = std::fabs(ref_duration - foreign_duration) / ref_duration * 100;
             if (percent <= request.max_duration_diff_percent) {
-                final_anchors.push_back(kept[i + 1]);
+                final_anchors.push_back(kept[i]);
             } else {
                 result.rejected.push_back(
-                    reject(kept[i + 1], "max_duration_diff",
+                    reject(kept[i], "max_duration_diff",
                            "Duration difference of " + fixed(percent, 2) + "% exceeds " +
                                fixed(request.max_duration_diff_percent, 1) + "%"));
                 ++result.stats.skipped_percent_diff;
             }
         } else if (std::fabs(foreign_duration) < 1e-6) {
-            final_anchors.push_back(kept[i + 1]);
+            final_anchors.push_back(kept[i]);
         } else {
-            result.warnings.push_back("Removing anchor at " + fixed(kept[i + 1].ref, 3) +
+            result.warnings.push_back("Removing anchor at " + fixed(kept[i].ref, 3) +
                                       "s: zero or negative reference duration against a non-zero foreign duration.");
-            result.rejected.push_back(reject(kept[i + 1], "invalid_duration",
+            result.rejected.push_back(reject(kept[i], "invalid_duration",
                                              "Reference duration is zero or negative but foreign is not"));
             ++result.stats.skipped_percent_diff;
         }
