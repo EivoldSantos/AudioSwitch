@@ -30,6 +30,8 @@ Você tem dois arquivos do mesmo filme ou episódio. Um tem a **imagem** que voc
 
 Nada sobe para a nuvem. O FFmpeg e o OpenCV vão **dentro** do executável: não precisa de `ffmpeg.exe`, Python, Node nem MKVToolNix instalados.
 
+> 🇺🇸 **English:** AudioSwitch is a Windows desktop app (and CLI) that syncs the audio and subtitle tracks of one release of a movie or episode to the video timeline of another, using visual scene matching, and writes a new MKV. Everything runs locally; FFmpeg and OpenCV are bundled.
+
 ## O que ele faz
 
 | Você escolhe | Ele entrega |
@@ -69,6 +71,15 @@ flowchart LR
 Lote: aponte duas pastas e o app emparelha episódios `SxxExx`. A fila mostra o progresso de cada job e agrupa o lote.
 
 CLI e desktop usam o **mesmo motor** C++.
+
+## Stack
+
+| Camada | Tecnologias |
+|---|---|
+| Motor | C++ (CMake), FFmpeg e OpenCV compilados junto |
+| Ponte | Rust (`core-bridge`), que também gera a CLI `audioswitch-cli` |
+| Desktop | Tauri 2, React 19 e TypeScript (`apps/desktop`), testes com Vitest |
+| CI | GitHub Actions (build Windows) |
 
 ## Baixar
 
