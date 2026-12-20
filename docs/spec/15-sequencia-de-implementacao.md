@@ -10,6 +10,7 @@
 | 5 · Jobs | C ABI de jobs, CLI compatível, batch, SQLite e cache | Windows local processa lote, reinicia e recupera sem perder saída |
 | 6 · Desktop | Modo simples/pro, player, editor, fila e diagnóstico | Valide dois idiomas e fluxos completos com teclado e mouse |
 | 7 · Release | Portátil e instalador offline, licença e CI | Execute a matriz em Windows limpo e arquive a evidência |
+| 8 · Remixagem | Etapa `remix` no core, aba Remixagem e opção no sync ([spec 16](16-remixagem.md)) | Cumpra o gate da spec 16, inclusive o app sem o pacote de modelos |
 
 ## Decisões a fechar por evidência
 
@@ -19,6 +20,7 @@
 - **Paridade:** comportamento de intervalos uniformes, seleção automática e limiares nas bordas; registre a saída observada antes de migrar.
 - **Preview:** codec/contêiner de proxy, papel do WebView2 e orçamento de disco, validados no mesmo Windows alvo.
 - **Portátil:** aceite em Windows com WebView2 disponível. Para uma máquina sem WebView2, documente o instalador offline como caminho suportado.
+- **Remixagem:** modelo de separação (licença dos pesos, ONNX, qualidade, VRAM), DirectML ou Windows ML, e a exceção de `DirectML.dll` no gate de link estático. Ver [spec 16](16-remixagem.md).
 
 ## Estado de referência
 

@@ -7,6 +7,7 @@ Tauri hospeda React/TypeScript e componentes shadcn/ui. Fundo preto, superfície
 | Tela | Conteúdo principal | Ação primária |
 |---|---|---|
 | Novo trabalho | Assistente, escolha de arquivos e destinos | Analisar ou enfileirar |
+| Remixagem | Arquivo(s) já alinhados, papéis base/fala, opções da remixagem ([spec 16](16-remixagem.md)) | Enfileirar remix |
 | Fila | Jobs ativos e pendentes, progresso, erros e ordem | Abrir job ou controlar processamento |
 | Projetos | Projetos recentes e caminhos ausentes | Abrir, criar ou importar |
 | Histórico | Tentativas, resultado e artefatos | Abrir diagnóstico ou repetir |
@@ -18,7 +19,7 @@ Tauri hospeda React/TypeScript e componentes shadcn/ui. Fundo preto, superfície
 
 1. **Arquivos.** Cada destino de drop indica função: referência, estrangeiro e legenda opcional. Múltiplos arquivos de vídeo sem papel definido exigem confirmação de associação. Um drop não inicia análise de sincronismo automaticamente; permite probe para preencher os próximos passos.
 2. **Faixas.** Exiba idioma, codec, índice, nome, canais e flags quando presentes. Mostre indicação da seleção automática e permita corrigir. Quando idioma faltar, exponha escolha da tag antes de continuar.
-3. **Saída e opções.** Caminho sugerido e editável, MKV priorizado, opções de exportação e aviso de colisão. Modo simples exibe escolhas essenciais. Modo profissional organiza matching, uniforme, áudio, legenda, mux, cache e recursos.
+3. **Saída e opções.** Caminho sugerido e editável, MKV priorizado, opções de exportação e aviso de colisão. Modo simples exibe escolhas essenciais. Modo profissional organiza matching, uniforme, áudio, legenda, mux, cache e recursos. O checkbox "Criar remix" fica aqui, desligado por padrão ([spec 16](16-remixagem.md)).
 4. **Revisão.** Mostre entradas, destino, faixas, ações de sobrescrita e avisos elimináveis. Foco no primeiro erro quando uma etapa não puder avançar. Depois de enfileirar, abra o job ou retorne à fila.
 
 ## Fila e feedback
